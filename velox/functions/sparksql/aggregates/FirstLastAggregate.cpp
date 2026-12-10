@@ -106,7 +106,8 @@ class FirstLastAggregateBase
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args) {
     decodedIntermediates_.decode(*args[0], rows);
-    auto rowVector = decodedIntermediates_.base()->as<RowVector>();
+    auto rowVector =
+        this->decodedIntermediates_.base()->template as<RowVector>();
     VELOX_CHECK_NOT_NULL(rowVector);
     VELOX_CHECK_EQ(
         rowVector->childrenSize(),
@@ -116,22 +117,35 @@ class FirstLastAggregateBase
     const auto* childRows = &rows;
     if (!decodedIntermediates_.isIdentityMapping()) {
       baseRows_.resizeFill(rowVector->size(), false);
-      rows.applyToSelected([&](vector_size_t i) {
-        if (!decodedIntermediates_.isNullAt(i)) {
-          baseRows_.setValid(decodedIntermediates_.index(i), true);
+      if (decodedIntermediates_.isConstantMapping()) {
+        if (rows.hasSelections() &&
+            !decodedIntermediates_.isNullAt(rows.begin())) {
+          baseRows_.setValid(decodedIntermediates_.index(rows.begin()), true);
+          baseRows_.updateBounds();
         }
-      });
-      baseRows_.updateBounds();
+      } else {
+        translateToInnerRows(
+            rows,
+            decodedIntermediates_.indices(),
+            decodedIntermediates_.nulls(&rows),
+            baseRows_);
+      }
+      childRows = &baseRows_;
+    } else if (const auto* nulls = decodedIntermediates_.nulls(&rows)) {
+      // NULL parent rows may not have entries in the children.
+      baseRows_ = rows;
+      baseRows_.deselectNulls(nulls, rows.begin(), rows.end());
       childRows = &baseRows_;
     }
-    decodedValue_.decode(*rowVector->childAt(0), *childRows);
-    decodedValueSet_.decode(*rowVector->childAt(1), *childRows);
+    if (childRows->hasSelections()) {
+      decodedValue_.decode(*rowVector->childAt(0), *childRows);
+      decodedValueSet_.decode(*rowVector->childAt(1), *childRows);
+    }
   }
 
   bool hasIntermediateValue(vector_size_t index) const {
-    // Only an explicit false marks a partial with no selected rows.
-    return decodedValueSet_.isNullAt(index) ||
-        decodedValueSet_.valueAt<bool>(index);
+    VELOX_CHECK(!decodedValueSet_.isNullAt(index), "valueSet must not be NULL");
+    return decodedValueSet_.valueAt<bool>(index);
   }
 
   void initializeNewGroupsInternal(

@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+#include "velox/common/base/tests/GTestUtils.h"
 #include "velox/common/testutil/TempDirectoryPath.h"
 #include "velox/exec/Spill.h"
 #include "velox/exec/tests/utils/AssertQueryBuilder.h"
@@ -39,6 +40,28 @@ class FirstAggregateTest : public AggregationTestBase {
 
   AggregationTester tester() {
     return AggregationTester(*this);
+  }
+
+  void assertMergedPartials(
+      const std::vector<RowVectorPtr>& inputs,
+      const std::vector<std::string>& keys,
+      std::optional<int64_t> first,
+      std::optional<int64_t> last) {
+    auto plan = PlanBuilder()
+                    .values(inputs)
+                    .finalAggregation(
+                        keys,
+                        {"spark_first(a0)", "spark_last(a1)"},
+                        {{BIGINT()}, {BIGINT()}})
+                    .planNode();
+    std::vector<VectorPtr> expected;
+    if (!keys.empty()) {
+      expected.push_back(makeFlatVector<int32_t>({0}));
+    }
+    expected.push_back(makeNullableFlatVector<int64_t>({first}));
+    expected.push_back(makeNullableFlatVector<int64_t>({last}));
+    AssertQueryBuilder(plan).maxDrivers(1).assertResults(
+        makeRowVector(expected));
   }
 
   template <typename T>
@@ -195,30 +218,74 @@ TEST_F(FirstAggregateTest, mergeEmptyAndNullPartials) {
     const auto selected = partial(7, true);
     const auto selectedNull = partial(std::nullopt, true);
 
-    const auto checkMerge = [&](const std::vector<RowVectorPtr>& inputs,
+    assertMergedPartials({filtered, selected}, keys, 7, 7);
+    assertMergedPartials({selected, filtered}, keys, 7, 7);
+    assertMergedPartials({selectedNull, selected}, keys, std::nullopt, 7);
+    assertMergedPartials({selected, selectedNull}, keys, 7, std::nullopt);
+  }
+}
+
+TEST_F(FirstAggregateTest, mergeNullableIntermediateRows) {
+  const auto indices = makeIndices({1, 0});
+  auto flags = BaseVector::wrapInDictionary(
+      nullptr, indices, 2, makeFlatVector<bool>({false, true}));
+  auto intermediate = makeRowVector({
+      makeFlatVector<int64_t>({42, 7}),
+      BaseVector::wrapInDictionary(nullptr, indices, 2, flags),
+  });
+  intermediate->appendNulls(1);
+  // Leave only the valueSet child shorter than the parent.
+  intermediate->childAt(0)->resize(intermediate->size());
+
+  for (const auto& keys :
+       {std::vector<std::string>{}, std::vector<std::string>{"c0"}}) {
+    SCOPED_TRACE(keys.empty() ? "global" : "grouped");
+    const auto checkMerge = [&](const VectorPtr& partials,
                                 std::optional<int64_t> first,
                                 std::optional<int64_t> last) {
-      auto plan = PlanBuilder()
-                      .values(inputs)
-                      .finalAggregation(
-                          keys,
-                          {"spark_first(a0)", "spark_last(a1)"},
-                          {{BIGINT()}, {BIGINT()}})
-                      .planNode();
-      std::vector<VectorPtr> expected;
-      if (!keys.empty()) {
-        expected.push_back(makeFlatVector<int32_t>({0}));
-      }
-      expected.push_back(makeNullableFlatVector<int64_t>({first}));
-      expected.push_back(makeNullableFlatVector<int64_t>({last}));
-      AssertQueryBuilder(plan).maxDrivers(1).assertResults(
-          makeRowVector(expected));
+      auto input = makeRowVector(
+          {"c0", "a0", "a1"},
+          {makeFlatVector<int32_t>(partials->size(), [](auto) { return 0; }),
+           partials,
+           partials});
+      assertMergedPartials({input}, keys, first, last);
     };
 
-    checkMerge({filtered, selected}, 7, 7);
-    checkMerge({selected, filtered}, 7, 7);
-    checkMerge({selectedNull, selected}, std::nullopt, 7);
-    checkMerge({selected, selectedNull}, 7, std::nullopt);
+    checkMerge(intermediate, 7, std::nullopt);
+    checkMerge(
+        BaseVector::wrapInDictionary(
+            nullptr, makeIndices({2, 1, 0}), 3, intermediate),
+        std::nullopt,
+        7);
+    checkMerge(BaseVector::wrapInConstant(3, 1, intermediate), 7, 7);
+    checkMerge(
+        BaseVector::wrapInConstant(3, 2, intermediate),
+        std::nullopt,
+        std::nullopt);
+  }
+}
+
+TEST_F(FirstAggregateTest, rejectsNullValueSet) {
+  auto input = makeRowVector({
+      makeFlatVector<int32_t>({0}),
+      makeRowVector({
+          makeFlatVector<int64_t>({7}),
+          makeNullableFlatVector<bool>({std::nullopt}),
+      }),
+  });
+  for (const auto& keys :
+       {std::vector<std::string>{}, std::vector<std::string>{"c0"}}) {
+    SCOPED_TRACE(keys.empty() ? "global" : "grouped");
+    for (const auto* function : {"spark_first(c1)", "spark_last(c1)"}) {
+      SCOPED_TRACE(function);
+      auto plan = PlanBuilder()
+                      .values({input})
+                      .finalAggregation(keys, {function}, {{BIGINT()}})
+                      .planNode();
+      VELOX_ASSERT_THROW(
+          AssertQueryBuilder(plan).copyResults(pool()),
+          "valueSet must not be NULL");
+    }
   }
 }
 

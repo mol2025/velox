@@ -530,7 +530,9 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
   };
   const auto emptyIntermediate = wrapIntermediate(0);
   const auto valueIntermediate = wrapIntermediate(1);
-  const auto nullIntermediate = wrapIntermediate(2);
+  const auto selectedNullIntermediate = wrapIntermediate(2);
+  const VectorPtr nullRowIntermediate =
+      makeRowVector(intermediate->children(), [](auto) { return true; });
   const SelectivityVector rows(1);
   const std::vector<vector_size_t> indices{0};
   const core::QueryConfig queryConfig({});
@@ -565,15 +567,21 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
       }
     };
 
-    addIntermediate(valueIntermediate);
-    ASSERT_GT(groupRows.stringAllocator().currentBytes(), 0);
-    addIntermediate(emptyIntermediate);
-    EXPECT_GT(groupRows.stringAllocator().currentBytes(), 0);
-    addIntermediate(nullIntermediate);
-    EXPECT_EQ(groupRows.stringAllocator().currentBytes(), 0);
-    auto result = BaseVector::create(VARCHAR(), 1, pool());
-    aggregate->extractValues(&group, 1, &result);
-    EXPECT_TRUE(result->isNullAt(0));
+    for (const auto& nullIntermediate :
+         {selectedNullIntermediate, nullRowIntermediate}) {
+      SCOPED_TRACE(
+          nullIntermediate == nullRowIntermediate ? "NULL row" : "NULL value");
+      addIntermediate(valueIntermediate);
+      const auto selectedBytes = groupRows.stringAllocator().currentBytes();
+      ASSERT_GT(selectedBytes, 0);
+      addIntermediate(emptyIntermediate);
+      EXPECT_EQ(groupRows.stringAllocator().currentBytes(), selectedBytes);
+      addIntermediate(nullIntermediate);
+      EXPECT_EQ(groupRows.stringAllocator().currentBytes(), 0);
+      auto result = BaseVector::create(VARCHAR(), 1, pool());
+      aggregate->extractValues(&group, 1, &result);
+      EXPECT_TRUE(result->isNullAt(0));
+    }
   }
 }
 
