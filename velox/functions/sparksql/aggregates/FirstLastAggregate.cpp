@@ -90,15 +90,14 @@ class FirstLastAggregateBase
         2,
         "intermediate results must have 2 children");
 
-    auto ignoreNullVector = rowVector->childAt(1)->asFlatVector<bool>();
     rowVector->resize(numGroups);
-    ignoreNullVector->resize(numGroups);
+    rowVector->clearNulls(0, numGroups);
+    auto valueSet = rowVector->childAt(1)->asFlatVector<bool>();
+    valueSet->resize(numGroups);
 
     extractValues(groups, numGroups, &(rowVector->childAt(0)));
     for (auto i = 0; i < numGroups; i++) {
-      if (Aggregate::isNull(groups[i])) {
-        rowVector->setNull(i, true);
-      }
+      valueSet->set(i, Aggregate::value<TAccumulator>(groups[i])->has_value());
     }
   }
 
@@ -106,15 +105,33 @@ class FirstLastAggregateBase
   void decodeIntermediateRows(
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args) {
-    this->decodedIntermediates_.decode(*args[0], rows);
-    auto rowVector =
-        this->decodedIntermediates_.base()->template as<RowVector>();
+    decodedIntermediates_.decode(*args[0], rows);
+    auto rowVector = decodedIntermediates_.base()->as<RowVector>();
     VELOX_CHECK_NOT_NULL(rowVector);
     VELOX_CHECK_EQ(
         rowVector->childrenSize(),
         2,
         "intermediate results must have 2 children");
-    this->decodedValue_.decode(*rowVector->childAt(0), rows);
+
+    const auto* childRows = &rows;
+    if (!decodedIntermediates_.isIdentityMapping()) {
+      baseRows_.resizeFill(rowVector->size(), false);
+      rows.applyToSelected([&](vector_size_t i) {
+        if (!decodedIntermediates_.isNullAt(i)) {
+          baseRows_.setValid(decodedIntermediates_.index(i), true);
+        }
+      });
+      baseRows_.updateBounds();
+      childRows = &baseRows_;
+    }
+    decodedValue_.decode(*rowVector->childAt(0), *childRows);
+    decodedValueSet_.decode(*rowVector->childAt(1), *childRows);
+  }
+
+  bool hasIntermediateValue(vector_size_t index) const {
+    // Only an explicit false marks a partial with no selected rows.
+    return decodedValueSet_.isNullAt(index) ||
+        decodedValueSet_.valueAt<bool>(index);
   }
 
   void initializeNewGroupsInternal(
@@ -144,6 +161,8 @@ class FirstLastAggregateBase
 
   DecodedVector decodedValue_;
   DecodedVector decodedIntermediates_;
+  DecodedVector decodedValueSet_;
+  SelectivityVector baseRows_;
 };
 
 template <>
@@ -178,13 +197,13 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        updateValue(
-            this->decodedIntermediates_.index(i),
-            groups[i],
-            this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         updateNull(groups[i]);
+        return;
+      }
+      const auto index = this->decodedIntermediates_.index(i);
+      if (this->hasIntermediateValue(index)) {
+        updateValue(index, groups[i], this->decodedValue_);
       }
     });
   }
@@ -209,12 +228,12 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.testSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        return updateValue(
-            this->decodedIntermediates_.index(i), group, this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         return updateNull(group);
       }
+      const auto index = this->decodedIntermediates_.index(i);
+      return !this->hasIntermediateValue(index) ||
+          updateValue(index, group, this->decodedValue_);
     });
   }
 
@@ -321,13 +340,13 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        updateValue(
-            this->decodedIntermediates_.index(i),
-            groups[i],
-            this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         updateNull(groups[i]);
+        return;
+      }
+      const auto index = this->decodedIntermediates_.index(i);
+      if (this->hasIntermediateValue(index)) {
+        updateValue(index, groups[i], this->decodedValue_);
       }
     });
   }
@@ -351,11 +370,13 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        updateValue(
-            this->decodedIntermediates_.index(i), group, this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         updateNull(group);
+        return;
+      }
+      const auto index = this->decodedIntermediates_.index(i);
+      if (this->hasIntermediateValue(index)) {
+        updateValue(index, group, this->decodedValue_);
       }
     });
   }
@@ -433,7 +454,7 @@ AggregateRegistrationResult registerFirstLast(
       AggregateFunctionSignatureBuilder()
           .typeVariable("T")
           .argumentType("T")
-          // Second column is a placeholder.
+          // The valueSet flag distinguishes an empty partial from a NULL value.
           .intermediateType("row(T, boolean)")
           .returnType("T")
           .build()};

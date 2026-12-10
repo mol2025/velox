@@ -37,10 +37,8 @@ class FirstAggregateTest : public AggregationTestBase {
     registerAggregateFunctions("spark_");
   }
 
-  // spark_first leaves the boolean field of its intermediate result unset, so
-  // extracting the intermediate result twice can give different values.
   AggregationTester tester() {
-    return AggregationTester(*this).disableIncremental();
+    return AggregationTester(*this);
   }
 
   template <typename T>
@@ -175,6 +173,55 @@ TEST_F(FirstAggregateTest, bigint) {
   testAggregate<int64_t>();
 }
 
+TEST_F(FirstAggregateTest, mergeEmptyAndNullPartials) {
+  for (const auto& keys :
+       {std::vector<std::string>{}, std::vector<std::string>{"c0"}}) {
+    SCOPED_TRACE(keys.empty() ? "global" : "grouped");
+    const auto partial = [&](std::optional<int64_t> value, bool mask) {
+      auto input = makeRowVector({
+          makeFlatVector<int32_t>({0}),
+          makeNullableFlatVector<int64_t>({value}),
+          makeFlatVector<bool>({mask}),
+      });
+      auto plan =
+          PlanBuilder()
+              .values({input})
+              .partialAggregation(
+                  keys, {"spark_first(c1)", "spark_last(c1)"}, {"c2", "c2"})
+              .planNode();
+      return AssertQueryBuilder(plan).copyResults(pool());
+    };
+    const auto filtered = partial(42, false);
+    const auto selected = partial(7, true);
+    const auto selectedNull = partial(std::nullopt, true);
+
+    const auto checkMerge = [&](const std::vector<RowVectorPtr>& inputs,
+                                std::optional<int64_t> first,
+                                std::optional<int64_t> last) {
+      auto plan = PlanBuilder()
+                      .values(inputs)
+                      .finalAggregation(
+                          keys,
+                          {"spark_first(a0)", "spark_last(a1)"},
+                          {{BIGINT()}, {BIGINT()}})
+                      .planNode();
+      std::vector<VectorPtr> expected;
+      if (!keys.empty()) {
+        expected.push_back(makeFlatVector<int32_t>({0}));
+      }
+      expected.push_back(makeNullableFlatVector<int64_t>({first}));
+      expected.push_back(makeNullableFlatVector<int64_t>({last}));
+      AssertQueryBuilder(plan).maxDrivers(1).assertResults(
+          makeRowVector(expected));
+    };
+
+    checkMerge({filtered, selected}, 7, 7);
+    checkMerge({selected, filtered}, 7, 7);
+    checkMerge({selectedNull, selected}, std::nullopt, 7);
+    checkMerge({selected, selectedNull}, 7, std::nullopt);
+  }
+}
+
 TEST_F(FirstAggregateTest, unknownInput) {
   const std::vector<std::string> aggregates{
       "spark_first(c1)", "spark_first_ignore_null(c1)"};
@@ -212,7 +259,6 @@ TEST_F(FirstAggregateTest, unknownInput) {
 }
 
 TEST_F(FirstAggregateTest, unknownIntermediateAndFinalInputs) {
-  auto intermediateType = ROW({UNKNOWN(), BOOLEAN()});
   auto intermediateRows = makeRowVector({
       makeAllNullFlatVector<UnknownValue>(2),
       makeFlatVector<bool>({false, true}),
@@ -227,8 +273,14 @@ TEST_F(FirstAggregateTest, unknownIntermediateAndFinalInputs) {
           .planNode();
   AssertQueryBuilder(intermediatePlan)
       .assertResults(makeRowVector({
-          BaseVector::createNullConstant(intermediateType, 1, pool()),
-          BaseVector::createNullConstant(intermediateType, 1, pool()),
+          makeRowVector({
+              makeAllNullFlatVector<UnknownValue>(1),
+              makeFlatVector<bool>({true}),
+          }),
+          makeRowVector({
+              makeAllNullFlatVector<UnknownValue>(1),
+              makeFlatVector<bool>({false}),
+          }),
       }));
 
   auto finalPlan = PlanBuilder()

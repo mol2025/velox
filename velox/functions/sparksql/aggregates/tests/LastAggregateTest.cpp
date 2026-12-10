@@ -34,10 +34,8 @@ class LastAggregateTest : public aggregate::test::AggregationTestBase {
     registerAggregateFunctions("spark_");
   }
 
-  // spark_last leaves the boolean field of its intermediate result unset, so
-  // extracting the intermediate result twice can give different values.
   AggregationTester tester() {
-    return AggregationTester(*this).disableIncremental();
+    return AggregationTester(*this);
   }
 
   template <typename T>
@@ -209,7 +207,6 @@ TEST_F(LastAggregateTest, unknownInput) {
 }
 
 TEST_F(LastAggregateTest, unknownIntermediateAndFinalInputs) {
-  auto intermediateType = ROW({UNKNOWN(), BOOLEAN()});
   auto intermediateRows = makeRowVector({
       makeAllNullFlatVector<UnknownValue>(2),
       makeFlatVector<bool>({false, true}),
@@ -223,8 +220,14 @@ TEST_F(LastAggregateTest, unknownIntermediateAndFinalInputs) {
           .planNode();
   AssertQueryBuilder(intermediatePlan)
       .assertResults(makeRowVector({
-          BaseVector::createNullConstant(intermediateType, 1, pool()),
-          BaseVector::createNullConstant(intermediateType, 1, pool()),
+          makeRowVector({
+              makeAllNullFlatVector<UnknownValue>(1),
+              makeFlatVector<bool>({true}),
+          }),
+          makeRowVector({
+              makeAllNullFlatVector<UnknownValue>(1),
+              makeFlatVector<bool>({false}),
+          }),
       }));
 
   auto finalPlan = PlanBuilder()
@@ -517,11 +520,17 @@ TEST_F(LastAggregateTest, varcharGlobal) {
 
 TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
   const auto intermediate = makeRowVector({
-      makeFlatVector<std::string>({std::string(256, 'x')}),
-      makeFlatVector<bool>({false}),
+      makeNullableFlatVector<std::string>(
+          {std::nullopt, std::string(256, 'x'), std::nullopt}),
+      makeFlatVector<bool>({false, true, true}),
   });
-  const auto nullIntermediate =
-      makeRowVector(intermediate->children(), [](auto) { return true; });
+  const auto wrapIntermediate = [&](vector_size_t index) {
+    return BaseVector::wrapInDictionary(
+        nullptr, makeIndices({index}), 1, intermediate);
+  };
+  const auto emptyIntermediate = wrapIntermediate(0);
+  const auto valueIntermediate = wrapIntermediate(1);
+  const auto nullIntermediate = wrapIntermediate(2);
   const SelectivityVector rows(1);
   const std::vector<vector_size_t> indices{0};
   const core::QueryConfig queryConfig({});
@@ -556,8 +565,10 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
       }
     };
 
-    addIntermediate(intermediate);
+    addIntermediate(valueIntermediate);
     ASSERT_GT(groupRows.stringAllocator().currentBytes(), 0);
+    addIntermediate(emptyIntermediate);
+    EXPECT_GT(groupRows.stringAllocator().currentBytes(), 0);
     addIntermediate(nullIntermediate);
     EXPECT_EQ(groupRows.stringAllocator().currentBytes(), 0);
     auto result = BaseVector::create(VARCHAR(), 1, pool());
