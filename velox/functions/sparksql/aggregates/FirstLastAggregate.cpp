@@ -19,6 +19,7 @@
 #include "velox/expression/FunctionSignature.h"
 #include "velox/functions/lib/aggregates/SimpleNumericAggregate.h"
 #include "velox/functions/lib/aggregates/SingleValueAccumulator.h"
+#include "velox/vector/SelectivityVector.h"
 
 using namespace facebook::velox::exec;
 using namespace facebook::velox::functions::aggregate;
@@ -106,15 +107,39 @@ class FirstLastAggregateBase
   void decodeIntermediateRows(
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args) {
-    this->decodedIntermediates_.decode(*args[0], rows);
-    auto rowVector =
-        this->decodedIntermediates_.base()->template as<RowVector>();
+    auto& decoded = this->decodedIntermediates_;
+    decoded.decode(*args[0], rows);
+    auto rowVector = decoded.base()->template as<RowVector>();
     VELOX_CHECK_NOT_NULL(rowVector);
     VELOX_CHECK_EQ(
         rowVector->childrenSize(),
         2,
         "intermediate results must have 2 children");
-    this->decodedValue_.decode(*rowVector->childAt(0), rows);
+
+    const auto& payload = *rowVector->childAt(0);
+    if (decoded.isIdentityMapping()) {
+      this->decodedValue_.decode(payload, rows);
+      return;
+    }
+    if (!rows.hasSelections()) {
+      return;
+    }
+
+    // The merge reads the payload using the decoded parent's base row indices.
+    SelectivityVector baseRows{rowVector->size(), false};
+    if (decoded.isConstantMapping()) {
+      const auto row = rows.begin();
+      if (!decoded.isNullAt(row)) {
+        baseRows.setValid(decoded.index(row), true);
+        baseRows.updateBounds();
+      }
+    } else {
+      translateToInnerRows(
+          rows, decoded.indices(), decoded.nulls(&rows), baseRows);
+    }
+    if (baseRows.hasSelections()) {
+      this->decodedValue_.decode(payload, baseRows);
+    }
   }
 
   void initializeNewGroupsInternal(

@@ -566,6 +566,61 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
   }
 }
 
+TEST_F(LastAggregateTest, mergesWrappedIntermediatePayload) {
+  const auto reverseIndices = makeIndices({1, 0});
+  const auto payload = wrapInDictionary(
+      makeIndices({0, 1}),
+      wrapInDictionary(reverseIndices, makeFlatVector<int64_t>({14, 27})));
+  const auto intermediate =
+      makeRowVector({payload, makeFlatVector<bool>({true, true})});
+
+  // Outer row 1 maps to payload row 0 in both wrapped inputs.
+  SelectivityVector rows(2, false);
+  rows.setValid(1, true);
+  rows.updateBounds();
+  const std::vector<vector_size_t> groupIndices{0};
+  const core::QueryConfig queryConfig({});
+  const auto dictionary = wrapInDictionary(reverseIndices, intermediate);
+  const auto constant = BaseVector::wrapInConstant(2, 0, intermediate);
+  for (const auto& input : {dictionary, constant}) {
+    SCOPED_TRACE(input->isConstantEncoding() ? "constant" : "dictionary");
+    for (const bool singleGroup : {false, true}) {
+      SCOPED_TRACE(singleGroup ? "single group" : "grouped");
+      auto aggregate = exec::Aggregate::create(
+          "spark_last",
+          core::AggregationNode::Step::kFinal,
+          {intermediate->type()},
+          BIGINT(),
+          queryConfig,
+          /*constantInputs=*/{});
+      exec::RowContainer groupRows(
+          /*keyTypes=*/{},
+          {exec::Accumulator{aggregate.get(), intermediate->type()}},
+          /*dependentTypes=*/{},
+          pool(),
+          exec::RowContainer::Options{});
+      aggregate->setAllocator(&groupRows.stringAllocator());
+      aggregate->setOffsets(groupRows.columnAt(0), groupRows.rowSizeOffset());
+
+      auto* group = groupRows.newRow();
+      aggregate->initializeNewGroups(&group, groupIndices);
+      if (singleGroup) {
+        aggregate->addSingleGroupIntermediateResults(
+            group, rows, {input}, /*mayPushdown=*/false);
+      } else {
+        char* groups[] = {group, group};
+        aggregate->addIntermediateResults(
+            groups, rows, {input}, /*mayPushdown=*/false);
+      }
+
+      auto result = BaseVector::create(BIGINT(), 1, pool());
+      aggregate->extractValues(&group, 1, &result);
+      ASSERT_FALSE(result->isNullAt(0));
+      EXPECT_EQ(result->asFlatVector<int64_t>()->valueAt(0), 27);
+    }
+  }
+}
+
 TEST_F(LastAggregateTest, arrayGroupBy) {
   auto vectors = {makeRowVector({
       makeFlatVector<int32_t>(98, [](auto row) { return row % 7; }),
