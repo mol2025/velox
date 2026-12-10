@@ -105,7 +105,7 @@ class FirstLastAggregateBase
   void decodeIntermediateRows(
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args) {
-    decodedIntermediates_.decode(*args[0], rows);
+    this->decodedIntermediates_.decode(*args[0], rows);
     auto rowVector =
         this->decodedIntermediates_.base()->template as<RowVector>();
     VELOX_CHECK_NOT_NULL(rowVector);
@@ -113,39 +113,43 @@ class FirstLastAggregateBase
         rowVector->childrenSize(),
         2,
         "intermediate results must have 2 children");
-
-    const auto* childRows = &rows;
-    if (!decodedIntermediates_.isIdentityMapping()) {
-      baseRows_.resizeFill(rowVector->size(), false);
-      if (decodedIntermediates_.isConstantMapping()) {
-        if (rows.hasSelections() &&
-            !decodedIntermediates_.isNullAt(rows.begin())) {
-          baseRows_.setValid(decodedIntermediates_.index(rows.begin()), true);
-          baseRows_.updateBounds();
-        }
-      } else {
-        translateToInnerRows(
-            rows,
-            decodedIntermediates_.indices(),
-            decodedIntermediates_.nulls(&rows),
-            baseRows_);
-      }
-      childRows = &baseRows_;
-    } else if (const auto* nulls = decodedIntermediates_.nulls(&rows)) {
-      // NULL parent rows may not have entries in the children.
-      baseRows_ = rows;
-      baseRows_.deselectNulls(nulls, rows.begin(), rows.end());
-      childRows = &baseRows_;
-    }
-    if (childRows->hasSelections()) {
-      decodedValue_.decode(*rowVector->childAt(0), *childRows);
-      decodedValueSet_.decode(*rowVector->childAt(1), *childRows);
-    }
+    this->decodedValue_.decode(*rowVector->childAt(0), rows);
   }
 
-  bool hasIntermediateValue(vector_size_t index) const {
-    VELOX_CHECK(!decodedValueSet_.isNullAt(index), "valueSet must not be NULL");
-    return decodedValueSet_.valueAt<bool>(index);
+  void decodeIntermediateState(
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args) {
+    valueSet_ = nullptr;
+    const auto* input = args[0].get();
+    if (input->isLazy()) {
+      input = input->loadedVector();
+    }
+    if (input->encoding() != VectorEncoding::Simple::ROW ||
+        !input->rawNulls()) {
+      decodeIntermediateRows(rows, args);
+      return;
+    }
+
+    // Direct NULL rows may have no child entry but must still be merged.
+    auto presentRows = rows;
+    presentRows.deselectNulls(input->rawNulls(), rows.begin(), rows.end());
+    if (presentRows.hasSelections()) {
+      decodeIntermediateRows(presentRows, args);
+    }
+    decodedIntermediates_.decode(*args[0], rows);
+  }
+
+  bool hasIntermediateValue(vector_size_t index) {
+    if (!valueSet_) {
+      const auto* parent =
+          decodedIntermediates_.base()->template asUnchecked<RowVector>();
+      const auto& child = parent->childAt(1);
+      VELOX_CHECK_NOT_NULL(child);
+      valueSet_ = child->loadedVector()->template as<SimpleVector<bool>>();
+      VELOX_CHECK_NOT_NULL(valueSet_);
+    }
+    VELOX_CHECK(!valueSet_->isNullAt(index), "valueSet must not be NULL");
+    return valueSet_->valueAt(index);
   }
 
   void initializeNewGroupsInternal(
@@ -175,8 +179,7 @@ class FirstLastAggregateBase
 
   DecodedVector decodedValue_;
   DecodedVector decodedIntermediates_;
-  DecodedVector decodedValueSet_;
-  SelectivityVector baseRows_;
+  const SimpleVector<bool>* valueSet_{nullptr};
 };
 
 template <>
@@ -208,7 +211,7 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool /* mayPushdown */) override {
-    this->decodeIntermediateRows(rows, args);
+    this->decodeIntermediateState(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
       if (this->decodedIntermediates_.isNullAt(i)) {
@@ -239,7 +242,7 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool /* mayPushdown */) override {
-    this->decodeIntermediateRows(rows, args);
+    this->decodeIntermediateState(rows, args);
 
     rows.testSelected([&](vector_size_t i) {
       if (this->decodedIntermediates_.isNullAt(i)) {
@@ -351,7 +354,7 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool /* mayPushdown */) override {
-    this->decodeIntermediateRows(rows, args);
+    this->decodeIntermediateState(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
       if (this->decodedIntermediates_.isNullAt(i)) {
@@ -381,7 +384,7 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool /* mayPushdown */) override {
-    this->decodeIntermediateRows(rows, args);
+    this->decodeIntermediateState(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
       if (this->decodedIntermediates_.isNullAt(i)) {
