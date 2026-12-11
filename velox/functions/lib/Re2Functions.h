@@ -248,6 +248,16 @@ std::shared_ptr<exec::VectorFunction> makeRe2ExtractAll(
     const std::vector<exec::VectorFunctionArg>& inputArgs,
     const core::QueryConfig& config);
 
+/// Same as makeRe2ExtractAll, except that after an empty match the search
+/// resumes at the next UTF-8 code point rather than the next byte, as in Spark.
+/// Unlike Spark, it never resumes between the two UTF-16 code units of a
+/// character outside the Basic Multilingual Plane. A malformed UTF-8 sequence
+/// is skipped as the single replacement character that Java decodes it into.
+std::shared_ptr<exec::VectorFunction> makeRe2ExtractAllByCharacter(
+    const std::string& name,
+    const std::vector<exec::VectorFunctionArg>& inputArgs,
+    const core::QueryConfig& config);
+
 std::vector<std::shared_ptr<exec::FunctionSignature>> re2ExtractAllSignatures();
 
 namespace detail {

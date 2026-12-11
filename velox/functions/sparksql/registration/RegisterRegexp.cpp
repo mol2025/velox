@@ -25,7 +25,7 @@ void registerRegexpFunctions(const std::string& prefix) {
   exec::registerStatefulVectorFunction(
       prefix + "regexp_extract_all",
       re2ExtractAllSignatures(),
-      makeRe2ExtractAll);
+      makeRe2ExtractAllByCharacter);
   exec::registerStatefulVectorFunction(
       prefix + "rlike", rlikeSignatures(), makeRLike);
   exec::registerStatefulVectorFunction(
