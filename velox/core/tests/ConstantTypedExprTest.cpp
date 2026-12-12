@@ -361,7 +361,7 @@ TEST_F(ConstantTypedExprTest, signedZero) {
     return makeConstantExpr(
         std::make_shared<RowVector>(
             pool(),
-            ROW({"a", "b"}, {DOUBLE(), DOUBLE()}),
+            ROW({"a", "b"}, DOUBLE()),
             nullptr,
             1,
             std::vector<VectorPtr>{nullptr, makeFlatVector<double>({value})}));

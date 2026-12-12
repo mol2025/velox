@@ -16,15 +16,12 @@
 #include "velox/core/Expressions.h"
 #include "velox/common/serialization/DeserializationRegistry.h"
 
-#include <cmath>
-
 #include <folly/hash/Hash.h>
 
 #include "velox/common/Casts.h"
 #include "velox/common/encode/Base64.h"
 #include "velox/vector/ComplexVector.h"
 #include "velox/vector/ConstantVector.h"
-#include "velox/vector/FlatMapVector.h"
 #include "velox/vector/SimpleVector.h"
 #include "velox/vector/VectorSaver.h"
 
@@ -245,13 +242,15 @@ namespace {
 bool equalsImpl(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value);
+    const Variant& value,
+    CompareFlags flags);
 
 template <TypeKind Kind>
 bool equalsNoNulls(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value) {
+    const Variant& value,
+    CompareFlags flags) {
   using T = typename TypeTraits<Kind>::NativeType;
 
   const auto thisValue = vector->as<SimpleVector<T>>()->valueAt(index);
@@ -263,6 +262,11 @@ bool equalsNoNulls(
       ? SimpleVector<T>::comparePrimitiveAscWithCustomComparison(
             type.get(), thisValue, otherValue)
       : SimpleVector<T>::comparePrimitiveAsc(thisValue, otherValue);
+  if constexpr (std::is_floating_point_v<T>) {
+    if (flags.distinguishSignedZeros && result == 0) {
+      result = util::floating_point::compareSignedZeros(thisValue, otherValue);
+    }
+  }
   return result == 0;
 }
 
@@ -270,7 +274,8 @@ template <>
 bool equalsNoNulls<TypeKind::OPAQUE>(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value) {
+    const Variant& value,
+    CompareFlags /*flags*/) {
   using T = std::shared_ptr<void>;
   const auto thisValue = vector->as<SimpleVector<T>>()->valueAt(index);
   const auto& otherValue = value.value<TypeKind::OPAQUE>().obj;
@@ -288,7 +293,8 @@ template <>
 bool equalsNoNulls<TypeKind::ARRAY>(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value) {
+    const Variant& value,
+    CompareFlags flags) {
   auto* wrappedVector = vector->wrappedVector();
   VELOX_CHECK_EQ(VectorEncoding::Simple::ARRAY, wrappedVector->encoding());
 
@@ -305,7 +311,8 @@ bool equalsNoNulls<TypeKind::ARRAY>(
   }
 
   for (auto i = 0; i < size; ++i) {
-    if (!equalsImpl(arrayVector->elements(), offset + i, arrayValue.at(i))) {
+    if (!equalsImpl(
+            arrayVector->elements(), offset + i, arrayValue.at(i), flags)) {
       return false;
     }
   }
@@ -317,7 +324,8 @@ template <>
 bool equalsNoNulls<TypeKind::MAP>(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value) {
+    const Variant& value,
+    CompareFlags flags) {
   auto* wrappedVector = vector->wrappedVector();
   VELOX_CHECK_EQ(VectorEncoding::Simple::MAP, wrappedVector->encoding());
 
@@ -336,11 +344,11 @@ bool equalsNoNulls<TypeKind::MAP>(
 
   size_t i = 0;
   for (const auto& [key, value] : mapValue) {
-    if (!equalsImpl(mapVector->mapKeys(), sortedIndices[i], key)) {
+    if (!equalsImpl(mapVector->mapKeys(), sortedIndices[i], key, flags)) {
       return false;
     }
 
-    if (!equalsImpl(mapVector->mapValues(), sortedIndices[i], value)) {
+    if (!equalsImpl(mapVector->mapValues(), sortedIndices[i], value, flags)) {
       return false;
     }
 
@@ -354,7 +362,8 @@ template <>
 bool equalsNoNulls<TypeKind::ROW>(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value) {
+    const Variant& value,
+    CompareFlags flags) {
   auto* wrappedVector = vector->wrappedVector();
   VELOX_CHECK_EQ(VectorEncoding::Simple::ROW, wrappedVector->encoding());
 
@@ -374,7 +383,7 @@ bool equalsNoNulls<TypeKind::ROW>(
       return false;
     }
 
-    if (!equalsImpl(rowVector->childAt(i), index, rowValue.at(i))) {
+    if (!equalsImpl(rowVector->childAt(i), index, rowValue.at(i), flags)) {
       return false;
     }
   }
@@ -385,153 +394,30 @@ bool equalsNoNulls<TypeKind::ROW>(
 bool equalsImpl(
     const VectorPtr& vector,
     vector_size_t index,
-    const Variant& value) {
-  static constexpr CompareFlags kEqualValueAtFlags =
-      CompareFlags::equality(CompareFlags::NullHandlingMode::kNullAsValue);
-
+    const Variant& value,
+    CompareFlags flags) {
   bool thisNull = vector->isNullAt(index);
   bool otherNull = value.isNull();
 
   if (otherNull || thisNull) {
-    return BaseVector::compareNulls(thisNull, otherNull, kEqualValueAtFlags)
-               .value() == 0;
+    return BaseVector::compareNulls(thisNull, otherNull, flags).value() == 0;
   }
 
   return VELOX_DYNAMIC_TYPE_DISPATCH_ALL(
-      equalsNoNulls, vector->typeKind(), vector, index, value);
-}
-
-bool containsRealOrDouble(const Type& type) {
-  if (type.kind() == TypeKind::REAL || type.kind() == TypeKind::DOUBLE) {
-    return true;
-  }
-  for (auto i = 0; i < type.size(); ++i) {
-    if (containsRealOrDouble(*type.childAt(i))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-template <typename T>
-void appendZeroSign(T value, std::vector<bool>& signs) {
-  if (value == 0) {
-    signs.push_back(std::signbit(value));
-  }
-}
-
-// Appends whether each REAL or DOUBLE zero in 'value' is negative. Map entries
-// are visited in key order, so equal values append their zeros in the same
-// order.
-void appendZeroSigns(const Variant& value, std::vector<bool>& signs) {
-  if (value.isNull()) {
-    return;
-  }
-
-  switch (value.kind()) {
-    case TypeKind::REAL:
-      appendZeroSign(value.value<TypeKind::REAL>(), signs);
-      break;
-    case TypeKind::DOUBLE:
-      appendZeroSign(value.value<TypeKind::DOUBLE>(), signs);
-      break;
-    case TypeKind::ARRAY:
-      for (const auto& element : value.value<TypeKind::ARRAY>()) {
-        appendZeroSigns(element, signs);
-      }
-      break;
-    case TypeKind::MAP:
-      for (const auto& [key, mapValue] : value.value<TypeKind::MAP>()) {
-        appendZeroSigns(key, signs);
-        appendZeroSigns(mapValue, signs);
-      }
-      break;
-    case TypeKind::ROW:
-      for (const auto& child : value.value<TypeKind::ROW>()) {
-        appendZeroSigns(child, signs);
-      }
-      break;
-    default:
-      break;
-  }
-}
-
-void appendZeroSigns(
-    const BaseVector& vector,
-    vector_size_t index,
-    std::vector<bool>& signs) {
-  if (vector.isNullAt(index)) {
-    return;
-  }
-
-  // Unlike 'vector', the wrapped vector is never lazy.
-  const auto* wrappedVector = vector.wrappedVector();
-  const auto wrappedIndex = vector.wrappedIndex(index);
-  switch (vector.typeKind()) {
-    case TypeKind::REAL:
-      appendZeroSign(
-          wrappedVector->asUnchecked<SimpleVector<float>>()->valueAt(
-              wrappedIndex),
-          signs);
-      break;
-    case TypeKind::DOUBLE:
-      appendZeroSign(
-          wrappedVector->asUnchecked<SimpleVector<double>>()->valueAt(
-              wrappedIndex),
-          signs);
-      break;
-    case TypeKind::ARRAY: {
-      const auto* arrayVector = wrappedVector->asUnchecked<ArrayVector>();
-      const auto offset = arrayVector->offsetAt(wrappedIndex);
-      for (auto i = 0; i < arrayVector->sizeAt(wrappedIndex); ++i) {
-        appendZeroSigns(*arrayVector->elements(), offset + i, signs);
-      }
-      break;
-    }
-    case TypeKind::MAP:
-      if (wrappedVector->encoding() == VectorEncoding::Simple::FLAT_MAP) {
-        const auto* flatMapVector = wrappedVector->asUnchecked<FlatMapVector>();
-        for (auto channel : flatMapVector->sortedKeyIndices(wrappedIndex)) {
-          appendZeroSigns(*flatMapVector->distinctKeys(), channel, signs);
-          appendZeroSigns(
-              *flatMapVector->mapValuesAt(channel), wrappedIndex, signs);
-        }
-      } else {
-        const auto* mapVector = wrappedVector->asUnchecked<MapVector>();
-        for (auto entry : mapVector->sortedKeyIndices(wrappedIndex)) {
-          appendZeroSigns(*mapVector->mapKeys(), entry, signs);
-          appendZeroSigns(*mapVector->mapValues(), entry, signs);
-        }
-      }
-      break;
-    case TypeKind::ROW:
-      for (const auto& child :
-           wrappedVector->asUnchecked<RowVector>()->children()) {
-        // Missing children compare equal, as in RowVector::compare.
-        if (child != nullptr) {
-          appendZeroSigns(*child, wrappedIndex, signs);
-        }
-      }
-      break;
-    default:
-      break;
-  }
-}
-
-std::vector<bool> zeroSigns(const ConstantTypedExpr& expr) {
-  std::vector<bool> signs;
-  if (expr.hasValueVector()) {
-    appendZeroSigns(*expr.valueVector(), 0, signs);
-  } else {
-    appendZeroSigns(expr.value(), signs);
-  }
-  return signs;
+      equalsNoNulls, vector->typeKind(), vector, index, value, flags);
 }
 } // namespace
 
 bool ConstantTypedExpr::equals(
     const ITypedExpr& other,
     EqualityContext& /*ctx*/) const {
+  // -0.0 and 0.0 are equal values, but constants that differ in them cannot
+  // replace each other: 1 / -0.0 is -Infinity, 1 / 0.0 is Infinity.
+  static constexpr CompareFlags kFlags{
+      .equalsOnly = true,
+      .nullHandlingMode = CompareFlags::NullHandlingMode::kNullAsValue,
+      .distinguishSignedZeros = true};
+
   const auto* casted = dynamic_cast<const ConstantTypedExpr*>(&other);
   if (!casted) {
     return false;
@@ -541,22 +427,19 @@ bool ConstantTypedExpr::equals(
     return false;
   }
 
-  bool equal;
   if (this->hasValueVector() != casted->hasValueVector()) {
-    equal = this->hasValueVector()
-        ? equalsImpl(this->valueVector_, 0, casted->value_)
-        : equalsImpl(casted->valueVector_, 0, this->value_);
-  } else if (this->hasValueVector()) {
-    equal = this->valueVector_->equalValueAt(casted->valueVector_.get(), 0, 0);
-  } else {
-    equal = this->value_ == casted->value_;
+    return this->hasValueVector()
+        ? equalsImpl(this->valueVector_, 0, casted->value_, kFlags)
+        : equalsImpl(casted->valueVector_, 0, this->value_, kFlags);
   }
 
-  // Values compare -0.0 equal to 0.0, but the constants are not
-  // interchangeable: 1 / -0.0 is -Infinity, 1 / 0.0 is Infinity.
-  return equal &&
-      (!containsRealOrDouble(*this->type()) ||
-       zeroSigns(*this) == zeroSigns(*casted));
+  // Comparisons with kNullAsValue always return a value.
+  if (this->hasValueVector()) {
+    return this->valueVector_->compare(casted->valueVector_.get(), 0, 0, kFlags)
+               .value() == 0;
+  }
+
+  return this->value_.equals(casted->value_, kFlags).value();
 }
 
 namespace {
