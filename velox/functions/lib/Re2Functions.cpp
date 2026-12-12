@@ -2421,9 +2421,7 @@ std::vector<std::shared_ptr<exec::FunctionSignature>> likeSignatures() {
   };
 }
 
-namespace {
-
-std::shared_ptr<exec::VectorFunction> makeRe2ExtractAllImpl(
+std::shared_ptr<exec::VectorFunction> makeRe2ExtractAll(
     const std::string& name,
     const std::vector<exec::VectorFunctionArg>& inputArgs,
     const core::QueryConfig& config,
@@ -2485,24 +2483,6 @@ std::shared_ptr<exec::VectorFunction> makeRe2ExtractAllImpl(
     default:
       VELOX_UNREACHABLE();
   }
-}
-
-} // namespace
-
-std::shared_ptr<exec::VectorFunction> makeRe2ExtractAll(
-    const std::string& name,
-    const std::vector<exec::VectorFunctionArg>& inputArgs,
-    const core::QueryConfig& config) {
-  return makeRe2ExtractAllImpl(
-      name, inputArgs, config, /*emptyMatchAdvancesByCharacter=*/false);
-}
-
-std::shared_ptr<exec::VectorFunction> makeRe2ExtractAllByCharacter(
-    const std::string& name,
-    const std::vector<exec::VectorFunctionArg>& inputArgs,
-    const core::QueryConfig& config) {
-  return makeRe2ExtractAllImpl(
-      name, inputArgs, config, /*emptyMatchAdvancesByCharacter=*/true);
 }
 
 std::vector<std::shared_ptr<exec::FunctionSignature>>
