@@ -45,6 +45,7 @@ namespace detail {
 //    - Space between [ and field name (e.g., "$[' a']").
 //    - Single-quoted field name in square brackets that is empty or contains
 //      a single quote (e.g., "$['']").
+//    - Empty square brackets (e.g., "$[]").
 //    - Consecutive dots (e.g., "$..a").
 //    - Dot at the end (e.g., "$.a. ").
 class JsonPathNormalizer {
@@ -56,6 +57,11 @@ class JsonPathNormalizer {
   enum class State { kAfterDollar, kAfterDot, kToken, kInSquareBrackets };
 
   std::string normalize(StringView jsonPath) {
+    // Any "[]" is a pair of empty brackets, since removeSingleQuotes rejects a
+    // quoted name with ']'.
+    if (std::string_view{jsonPath}.find("[]") != std::string_view::npos) {
+      return "-1";
+    }
     // First, remove single quotes for bracket notation
     std::string path = removeSingleQuotes(jsonPath);
     if (path.empty() || path[0] != '$') {
