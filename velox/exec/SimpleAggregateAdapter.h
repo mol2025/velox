@@ -239,9 +239,10 @@ concept NonDefaultNullAccumulator =
 ///   behavior, where rows with a null argument produce null without a call;
 ///   otherwise optional_arg_type<T1>, ....
 /// - static fillEmptyIntermediate(out): writes the intermediate result of a
-///   group that received no input, which the merge companion uses for
-///   masked-out and null rows when it abandons partial aggregation. Returns
-///   bool, false for a null result, or void when the result is never null.
+///   group that received no input, which toIntermediate uses for masked-out
+///   rows, and the merge companion for masked-out and null rows, when they
+///   abandon partial aggregation. Returns bool, false for a null result, or
+///   void when the result is never null.
 ///   Only functions that set default_null_behavior_ to false define it,
 ///   because the adapter writes null for the others. Without it, the merge
 ///   companion falls back to creating fake groups.
@@ -876,6 +877,15 @@ class SimpleAggregateAdapter : public Aggregate {
       toIntermediateWithReaders(rows, writer, readers...);
     });
     writer.finish();
+
+    // Masked-out rows need the intermediate result of an empty group, which is
+    // not null without default null behavior, e.g. (0, true) for Spark decimal
+    // sum.
+    if constexpr (support_fill_empty_intermediate_) {
+      if (!rows.isAllSelected()) {
+        fillEmptyIntermediate(rows.complement(), result);
+      }
+    }
   }
 
   template <typename... TReader>
