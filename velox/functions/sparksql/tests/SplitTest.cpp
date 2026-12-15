@@ -274,6 +274,71 @@ TEST_F(SplitTest, regexDelimiter) {
   testSplit(input, "🙂", -1, numRows, expected);
 }
 
+TEST_F(SplitTest, emptyMatch) {
+  auto input = std::vector<std::string>{
+      "aa0,",
+      "baaac",
+      "→a",
+      "",
+  };
+  auto numRows = 4;
+
+  // An empty match at the beginning of the input is skipped.
+  auto expected = std::vector<std::vector<std::string>>({
+      {"aa0,"},
+      {"baaac"},
+      {"→a"},
+      {""},
+  });
+  testSplit(input, "^", std::nullopt, numRows, expected);
+
+  // An empty match at the end of the input adds an empty tail string.
+  expected = {
+      {"aa0,", ""},
+      {"baaac", ""},
+      {"→a", ""},
+      {""},
+  };
+  testSplit(input, "$", std::nullopt, numRows, expected);
+
+  // An empty match right after a non-empty match adds an empty string.
+  expected = {
+      {"", "", "0", ",", ""},
+      {"b", "", "c", ""},
+      {"→", "", ""},
+      {""},
+  };
+  testSplit(input, "a*", std::nullopt, numRows, expected);
+  expected = {
+      {"", "0,"},
+      {"b", "c"},
+      {"→", ""},
+      {""},
+  };
+  testSplit(input, "a*", 2, numRows, expected);
+
+  // An empty match can follow a multi-byte character.
+  expected = {
+      {"aa0", ","},
+      {"baaac", ""},
+      {"→", "a", ""},
+      {""},
+  };
+  testSplit(input, "\\b", std::nullopt, numRows, expected);
+
+  // RE2 can match \B inside a multi-byte character, where Java cannot for a
+  // character in the Basic Multilingual Plane. A stray continuation byte
+  // counts as one character.
+  input = {"a©", "a→", "a\x80\x80", ""};
+  expected = {
+      {"a©", ""},
+      {"a→", ""},
+      {"a\x80", "\x80", ""},
+      {""},
+  };
+  testSplit(input, "\\B", std::nullopt, numRows, expected);
+}
+
 TEST_F(SplitTest, fastPath) {
   auto input = std::vector<std::string>{
       {"I$he$she$they"}, // Simple

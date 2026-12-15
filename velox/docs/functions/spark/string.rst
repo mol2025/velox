@@ -555,12 +555,19 @@ String Functions
     compilation is skipped and these delimiters do not count toward the ``expression.max_compiled_regexes`` cache
     limit.
 
+    As in Spark, an empty match of ``delimiter`` at the start of ``string`` adds no empty leading element.
+    After an empty match, the search resumes at the next character. Spark works on UTF-16 code units
+    instead, so it can split a character outside the Basic Multilingual Plane, such as an emoji.
+
     ::
 
         SELECT split('one', '1'); -- ["one"]
         SELECT split('abcd', ''); -- ["a","b","c","d"]
         SELECT split('abcd', '', 3); -- ["a","b","c"]
         SELECT split('abcd', '', 5); -- ["a","b","c","d"]
+        SELECT split('aa0,', '^'); -- ["aa0,"]
+        SELECT split('aa0,', 'a*'); -- ["","","0",",",""]
+        SELECT split('😀', 'x*'); -- ["😀",""] (Spark returns ["?","?",""])
 
 .. spark:function:: startswith(left, right) -> boolean
 

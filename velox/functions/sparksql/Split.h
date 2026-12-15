@@ -253,44 +253,68 @@ struct Split {
       const auto re2String = re2::StringPiece(start, end);
       re2::StringPiece subMatches[1];
       // Matches a regular expression against a portion of the input string,
-      // starting from 'pos' to the end of the input string. The match is not
-      // anchored, which means it can start at any position in the string. If a
-      // match is found, the matched portion of the string is stored in
-      // 'subMatches'. The '1' indicates that we are only interested in the
-      // first match found from the current position 'pos' in each iteration of
-      // the loop.
+      // starting from 'searchPos' to the end of the input string. The match is
+      // not anchored, which means it can start at any position in the string.
+      // If a match is found, the matched portion of the string is stored in
+      // 'subMatches'. The '1' is the size of 'subMatches', so only the full
+      // match is stored.
+      //
+      // Follows java.util.regex.Pattern#split, which Spark uses. An empty match
+      // at the beginning of the input is skipped. After an empty match, the
+      // search resumes at the next character, e.g., the result array for
+      // split('abc','d|') is ["a","b","c",""].
+      size_t searchPos{0};
       while (re->Match(
-          re2String, pos, end, RE2::Anchor::UNANCHORED, subMatches, 1)) {
+          re2String, searchPos, end, RE2::Anchor::UNANCHORED, subMatches, 1)) {
         const auto fullMatch = subMatches[0];
-        auto offset = fullMatch.data() - start;
+        const size_t offset = fullMatch.data() - start;
         const auto size = fullMatch.size();
-        if (offset >= end) {
-          break;
+        if (size == 0 && offset < end &&
+            (static_cast<unsigned char>(start[offset]) & 0xC0) == 0x80) {
+          // RE2 tests \B on bytes, so an empty match can fall inside a
+          // multi-byte character, which Java can do only between the UTF-16
+          // units of a supplementary character. Skip such a match and resume
+          // the search at the end of that character.
+          size_t charEnd{searchPos};
+          while (charEnd < offset) {
+            int32_t codePoint;
+            const auto charLength =
+                tryGetUtf8CharLength(start + charEnd, end - charEnd, codePoint);
+            charEnd += charLength > 0 ? charLength : -charLength;
+          }
+          if (charEnd > offset) {
+            searchPos = charEnd;
+            continue;
+          }
+        }
+        if (offset > 0 || size > 0) {
+          result.add_item().setNoCopy(StringView(start + pos, offset - pos));
+          pos = offset + size;
+
+          ++addedElements;
+          // If the next element should be the last, leave the loop.
+          if (addedElements + 1 == limit) {
+            break;
+          }
         }
 
-        // When hitting an empty match, split the character at the current 'pos'
-        // of the input string and put it into the result array, followed by an
-        // empty tail string at last, e.g., the result array for
-        // split('abc','d|') is ["a","b","c",""].
-        if (size == 0) {
+        if (size > 0) {
+          searchPos = offset + size;
+        } else if (offset == end) {
+          break;
+        } else {
+          // Java steps over one UTF-16 unit and can split a supplementary
+          // character in two. Step over the whole UTF-8 character instead.
           int32_t codePoint;
           auto charLength =
-              tryGetUtf8CharLength(start + pos, end - pos, codePoint);
+              tryGetUtf8CharLength(start + offset, end - offset, codePoint);
           if (charLength <= 0) {
             // Invalid UTF-8 character, the length of the invalid
             // character is the absolute value of result of
             // `tryGetUtf8CharLength`.
             charLength = -charLength;
           }
-          offset += charLength;
-        }
-        result.add_item().setNoCopy(StringView(start + pos, offset - pos));
-        pos = offset + size;
-
-        ++addedElements;
-        // If the next element should be the last, leave the loop.
-        if (addedElements + 1 == limit) {
-          break;
+          searchPos = offset + charLength;
         }
       }
     }
