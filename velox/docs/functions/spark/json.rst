@@ -117,12 +117,15 @@ JSON Functions
       field with the same name if the first is null or the rest of the path does not
       match.
 
-    * Does not decode the escapes in a JSON field name unless the name in ``path`` has
-      ``"`` or ``\``. For example, ``$.ab`` returns NULL for ``{"a\u0062":1}``. Spark
-      returns ``1``.
+    * Does not match a JSON field name with a control character (U+0000 to U+001F)
+      or an escape other than ``\'`` unless the name in ``path`` has ``"`` or ``\``.
+      For example, ``$.ab`` returns NULL for ``{"a\u0062":1}``. Spark returns ``1``.
 
     * Returns NULL for an array index greater than ``9223372036854775807``. Spark fails
       the query instead.
+
+    * Returns NULL when the last step of ``path`` is an index that selects a JSON null.
+      For example, ``$[0]`` returns NULL for ``[null]``. Spark returns the string ``null``.
 
 .. spark:function:: json_array_length(jsonString) -> integer
 

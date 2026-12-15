@@ -112,8 +112,13 @@ TEST_F(GetJsonObjectTest, basic) {
   EXPECT_EQ(getJsonObject(R"({"a\\b": 1})", R"($.a\b)"), "1");
   EXPECT_EQ(getJsonObject(R"({"a":"b","a\":":"c"})", R"($['a":'])"), "c");
   EXPECT_EQ(getJsonObject(R"({"x": 1, "a\"": [5, 6]})", R"($['a"'][1])"), "6");
-  // A field name with a lone surrogate escape matches no name.
+  // A field name with a lone surrogate escape matches no name, not even one
+  // with U+FFFD in its place.
   EXPECT_EQ(getJsonObject(R"({"\ud800": 0, "a\"": 7})", R"($['a"'])"), "7");
+  EXPECT_EQ(
+      getJsonObject(
+          R"({"q\u0022\ud800": 1, "q\u0022\ufffd": 2})", "$['q\"\uFFFD']"),
+      "2");
   // Json object as result.
   EXPECT_EQ(
       getJsonObject(
