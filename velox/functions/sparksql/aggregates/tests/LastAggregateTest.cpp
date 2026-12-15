@@ -589,8 +589,16 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
         makeLastAggregateGroup(core::AggregationNode::Step::kSingle, VARCHAR());
     addIntermediateResults(last, intermediate, rows, singleGroup);
     ASSERT_GT(last.rowContainer->stringAllocator().currentBytes(), 0);
+    EXPECT_EQ(
+        last.rowContainer->rowSize(last.group) -
+            last.rowContainer->fixedRowSize(),
+        last.rowContainer->stringAllocator().currentBytes());
     addIntermediateResults(last, nullIntermediate, rows, singleGroup);
     EXPECT_EQ(last.rowContainer->stringAllocator().currentBytes(), 0);
+    EXPECT_EQ(
+        last.rowContainer->rowSize(last.group) -
+            last.rowContainer->fixedRowSize(),
+        0);
     EXPECT_TRUE(extractValue(last)->isNullAt(0));
   }
 }
