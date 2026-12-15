@@ -88,11 +88,16 @@ JSON Functions
     Valid ``path`` syntax:
         * Must start with '$'.
         * Using "[index]", "['field']" or ".field" to navigate to the desired JSON object.
+          An index matches only an array element, and a field only an object field.
+        * The field name in ".field" runs to the next '.' or '[', and the one in "['field']"
+          runs to the next single quote, e.g., "$['a.b]']" navigates to the field "a.b]".
         * The field name in "['field']" must not be empty or contain a single quote, and
           the index in "[index]" must be one or more digits, e.g., "$['']", "$['a'b']",
-          "$[]" and "$[a]" are invalid.
-        * Whitespace is allowed **after the dot** and **before the field name**, e.g., "$.  field".
-        * Trailing whitespace after '$' is allowed, e.g., "$   ".
+          "$[]" and "$[a]" are invalid. The index may have leading zeros, e.g., "$[01]".
+        * Whitespace is skipped before a field name, an index, "['" and the end of the path,
+          e.g., "$.  field", "$[' field']", "$[ 0]", "$ ['field']" and "$   ". Other text
+          that is not part of a step makes the path invalid, e.g., "$ [0]" and "$['a']b".
+        * The wildcards ".*", "['*']" and "[*]" are not supported, e.g., "$.*" returns NULL.
 
     When ``path`` resolves to an object or array, characters in the Unicode
     supplementary planes (code points >= U+10000, e.g. emoji) are escaped as
