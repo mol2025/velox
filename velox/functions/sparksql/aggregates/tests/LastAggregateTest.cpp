@@ -574,10 +574,13 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
       addIntermediate(valueIntermediate);
       const auto selectedBytes = groupRows.stringAllocator().currentBytes();
       ASSERT_GT(selectedBytes, 0);
+      EXPECT_EQ(
+          groupRows.rowSize(group) - groupRows.fixedRowSize(), selectedBytes);
       addIntermediate(emptyIntermediate);
       EXPECT_EQ(groupRows.stringAllocator().currentBytes(), selectedBytes);
       addIntermediate(nullIntermediate);
       EXPECT_EQ(groupRows.stringAllocator().currentBytes(), 0);
+      EXPECT_EQ(groupRows.rowSize(group) - groupRows.fixedRowSize(), 0);
       auto result = BaseVector::create(VARCHAR(), 1, pool());
       aggregate->extractValues(&group, 1, &result);
       EXPECT_TRUE(result->isNullAt(0));

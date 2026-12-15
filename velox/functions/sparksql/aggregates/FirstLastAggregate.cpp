@@ -51,6 +51,10 @@ class FirstLastAggregateBase
     return sizeof(TAccumulator);
   }
 
+  bool isFixedSize() const override {
+    return numeric;
+  }
+
   int32_t accumulatorAlignmentSize() const override {
     return 1;
   }
@@ -305,6 +309,7 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
     auto accumulator = Aggregate::value<TAccumulator>(group);
 
     if (!decodedVector.isNullAt(index)) {
+      auto tracker = Aggregate::trackRowSize(group);
       Aggregate::clearNull(group);
       *accumulator = SingleValueAccumulator();
       accumulator->value().write(
@@ -395,13 +400,13 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
       typename FirstLastAggregateBase<numeric, TData>::TAccumulator;
 
   void updateNull(char* group) {
-    auto accumulator = Aggregate::value<TAccumulator>(group);
-
     if constexpr (!ignoreNull) {
+      auto accumulator = Aggregate::value<TAccumulator>(group);
       Aggregate::setNull(group);
       if constexpr (numeric) {
         *accumulator = TData();
       } else {
+        auto tracker = Aggregate::trackRowSize(group);
         if (accumulator->has_value()) {
           accumulator->value().destroy(Aggregate::allocator_);
         }
@@ -436,6 +441,7 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
     auto accumulator = Aggregate::value<TAccumulator>(group);
 
     if (!decodedVector.isNullAt(index)) {
+      auto tracker = Aggregate::trackRowSize(group);
       Aggregate::clearNull(group);
       if (accumulator->has_value()) {
         accumulator->value().destroy(Aggregate::allocator_);
