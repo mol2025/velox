@@ -45,7 +45,8 @@ namespace detail {
 //    - Space between [ and field name (e.g., "$[' a']").
 //    - Single-quoted field name in square brackets that is empty or contains
 //      a single quote (e.g., "$['']").
-//    - Empty square brackets (e.g., "$[]").
+//    - Unquoted square brackets that hold anything but digits (e.g., "$[]",
+//      "$[a]").
 //    - Consecutive dots (e.g., "$..a").
 //    - Dot at the end (e.g., "$.a. ").
 class JsonPathNormalizer {
@@ -57,11 +58,6 @@ class JsonPathNormalizer {
   enum class State { kAfterDollar, kAfterDot, kToken, kInSquareBrackets };
 
   std::string normalize(StringView jsonPath) {
-    // Any "[]" is a pair of empty brackets, since removeSingleQuotes rejects a
-    // quoted name with ']'.
-    if (std::string_view{jsonPath}.find("[]") != std::string_view::npos) {
-      return "-1";
-    }
     // First, remove single quotes for bracket notation
     std::string path = removeSingleQuotes(jsonPath);
     if (path.empty() || path[0] != '$') {
@@ -136,11 +132,20 @@ class JsonPathNormalizer {
     std::string result(jsonPath.data(), jsonPath.size());
     size_t pairEnd = 0;
     while (true) {
-      auto pairBegin = result.find("['", pairEnd);
+      auto pairBegin = result.find('[', pairEnd);
       if (pairBegin == std::string::npos) {
         break;
       }
       pairEnd = result.find(']', pairBegin);
+      // As in Spark, a name in square brackets without quotes must be an array
+      // index.
+      if (result[pairBegin + 1] != '\'') {
+        if (pairEnd == std::string::npos || pairEnd == pairBegin + 1 ||
+            result.find_first_not_of("0123456789", pairBegin + 1) < pairEnd) {
+          return "-1";
+        }
+        continue;
+      }
       // If expected pattern, like ['a'], is not found. As in Spark, the name
       // between the quotes must not be empty or contain a single quote.
       if (pairEnd == std::string::npos || pairEnd < pairBegin + 4 ||
