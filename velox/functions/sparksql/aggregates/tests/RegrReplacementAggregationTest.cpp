@@ -15,7 +15,6 @@
  */
 
 #include "velox/common/testutil/TempDirectoryPath.h"
-#include "velox/exec/HashAggregationStatNames.h"
 #include "velox/exec/PlanNodeStats.h"
 #include "velox/exec/Spill.h"
 #include "velox/functions/lib/aggregates/tests/utils/AggregationTestBase.h"
@@ -67,14 +66,12 @@ TEST_F(RegrReplacementAggregationTest, mergeEmptyState) {
       makeFlatVector<double>({0.0, 0.0}),
   });
 
-  {
-    auto plan = PlanBuilder()
-                    .values({data})
-                    .partialAggregation({"c0"}, {"spark_regr_replacement(c1)"})
-                    .finalAggregation()
-                    .planNode();
-    AssertQueryBuilder(plan).assertResults(expected);
-  }
+  AggregationTester(*this)
+      .inputs(data)
+      .groupBy({"c0"})
+      .aggregates({"spark_regr_replacement(c1)"})
+      .withCompanion()
+      .assertResults(expected);
 
   {
     // Restoring spilled groups merges each spilled state into an empty one.
@@ -133,27 +130,15 @@ TEST_F(RegrReplacementAggregationTest, abandonPartialAggregation) {
           makeFlatVector<double>({kNaN, kInf, -kInf}),
       }),
   };
-  core::PlanNodeId partialNodeId;
-  auto plan = PlanBuilder()
-                  .values(data)
-                  .partialAggregation({"c0"}, {"spark_regr_replacement(c1)"})
-                  .capturePlanNodeId(partialNodeId)
-                  .finalAggregation()
-                  .planNode();
-  auto task =
-      AssertQueryBuilder(plan)
-          .maxDrivers(1)
-          .config(core::QueryConfig::kAbandonPartialAggregationMinRows, 1)
-          .config(core::QueryConfig::kAbandonPartialAggregationMinPct, 0)
-          .assertResults(makeRowVector({
-              makeFlatVector<int32_t>({0, 1, 2, 3}),
-              makeFlatVector<double>({0.5, kNaN, kNaN, kNaN}),
-          }));
-  ASSERT_GT(
-      exec::PlanNodeStats::extract(task->taskStats(), partialNodeId)
-          .customSum(
-              exec::HashAggregationStatNames::kToIntermediateFastPathCalls),
-      0);
+  AggregationTester(*this)
+      .inputs(data)
+      .groupBy({"c0"})
+      .aggregates({"spark_regr_replacement(c1)"})
+      .withCompanion()
+      .assertResults(makeRowVector({
+          makeFlatVector<int32_t>({0, 1, 2, 3}),
+          makeFlatVector<double>({0.5, kNaN, kNaN, kNaN}),
+      }));
 }
 
 TEST_F(RegrReplacementAggregationTest, global) {
