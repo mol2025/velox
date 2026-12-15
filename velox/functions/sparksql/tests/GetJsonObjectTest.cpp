@@ -107,6 +107,13 @@ TEST_F(GetJsonObjectTest, basic) {
       getJsonObject(R"({"my": {"hello": true}})", "$.my.  hello"), "true");
   EXPECT_EQ(getJsonObject(R"({"a$ ": {"b": 10}})", "$.a$ .b"), "10");
   EXPECT_EQ(getJsonObject(R"({"a$. b": {"c": 10}})", "$.a$. b"), std::nullopt);
+  // A name that has '"' or '\' is compared with the decoded field name.
+  EXPECT_EQ(getJsonObject(R"({"a\"": 1})", R"($['a"'])"), "1");
+  EXPECT_EQ(getJsonObject(R"({"a\\b": 1})", R"($.a\b)"), "1");
+  EXPECT_EQ(getJsonObject(R"({"a":"b","a\":":"c"})", R"($['a":'])"), "c");
+  EXPECT_EQ(getJsonObject(R"({"x": 1, "a\"": [5, 6]})", R"($['a"'][1])"), "6");
+  // A field name with a lone surrogate escape matches no name.
+  EXPECT_EQ(getJsonObject(R"({"\ud800": 0, "a\"": 7})", R"($['a"'])"), "7");
   // Json object as result.
   EXPECT_EQ(
       getJsonObject(
@@ -233,6 +240,13 @@ TEST_F(GetJsonObjectTest, nullResult) {
   // A name matches only an object field, and an index only an array element.
   EXPECT_EQ(getJsonObject(R"({"1": "3.5"})", "$[1]"), std::nullopt);
   EXPECT_EQ(getJsonObject("[1, 2]", "$.1"), std::nullopt);
+  // An index above 9223372036854775807 matches no element. Spark fails the
+  // query instead.
+  EXPECT_EQ(getJsonObject("[5]", "$[18446744073709551616]"), std::nullopt);
+  // A name that has '"' or '\' must equal the whole decoded field name.
+  EXPECT_EQ(getJsonObject(R"({"a":"b"})", R"($['a":'])"), std::nullopt);
+  EXPECT_EQ(getJsonObject(R"({"a\"": 1})", R"($.a\)"), std::nullopt);
+  EXPECT_EQ(getJsonObject(R"({"a\\b": 1})", R"($.a\\b)"), std::nullopt);
 
   // Illegal json.
   EXPECT_EQ(getJsonObject(R"({"hello"-3.5})", "$.hello"), std::nullopt);
@@ -254,10 +268,14 @@ TEST_F(GetJsonObjectTest, nullResult) {
   EXPECT_EQ(getJsonObject(R"({"a": {"b": "3.5"}})", "$.a[b]"), std::nullopt);
   EXPECT_EQ(getJsonObject(R"({"a": {" ": "3.5"}})", "$['a'][ ]"), std::nullopt);
   EXPECT_EQ(getJsonObject(R"({"a": {"0b": "3.5"}})", "$.a[0b]"), std::nullopt);
-  EXPECT_EQ(getJsonObject(R"({"*": "3.5"})", "$[*]"), std::nullopt);
   // Spark returns NULL for the wildcards ".*" and "['*']".
   EXPECT_EQ(getJsonObject(R"({"*": "3.5"})", "$.*"), std::nullopt);
   EXPECT_EQ(getJsonObject(R"({"*": "3.5"})", "$['*']"), std::nullopt);
+  EXPECT_EQ(getJsonObject(R"({"*": "3.5"})", "$ ['*']"), std::nullopt);
+  // Spark applies the wildcard "[*]" only to an array, so it returns NULL for
+  // an object. Velox doesn't support "[*]" (#16855) and returns NULL for an
+  // array too.
+  EXPECT_EQ(getJsonObject(R"({"*": "3.5"})", "$[*]"), std::nullopt);
   // Text that is not a step, including whitespace before the '[' of an index.
   EXPECT_EQ(getJsonObject(R"({"ab": "3.5"})", "$['a']b"), std::nullopt);
   EXPECT_EQ(getJsonObject(R"({"0b": "3.5"})", "$[0]b"), std::nullopt);
@@ -298,6 +316,46 @@ TEST_F(GetJsonObjectTest, constantPath) {
       makeNullableFlatVector<std::string>(
           {std::nullopt, std::nullopt, std::nullopt}),
       evaluate("get_json_object(c0, '$[0]b')", input));
+}
+
+TEST_F(GetJsonObjectTest, varyingPath) {
+  // The function parses a path that is not constant again for every row, so
+  // each row uses only the steps of its own path.
+  const std::string object = R"({"a":{"b":"1"}})";
+  auto input = makeRowVector({
+      makeFlatVector<std::string>(
+          {object,
+           object,
+           object,
+           "[7,8]",
+           "[7,8]",
+           "[7,8]",
+           "[7,8]",
+           "[7,8]",
+           "[7,8]"}),
+      makeNullableFlatVector<std::string>(
+          {"$.a.b",
+           "$.a['x",
+           "$",
+           "$[01]",
+           "$[0]x",
+           "$[2]",
+           "",
+           std::nullopt,
+           "$[ 0]"}),
+  });
+  velox::test::assertEqualVectors(
+      makeNullableFlatVector<std::string>(
+          {"1",
+           std::nullopt,
+           object,
+           "8",
+           std::nullopt,
+           std::nullopt,
+           std::nullopt,
+           std::nullopt,
+           "7"}),
+      evaluate("get_json_object(c0, c1)", input));
 }
 
 TEST_F(GetJsonObjectTest, incompleteJson) {

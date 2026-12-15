@@ -140,14 +140,43 @@ bool parseJsonPath(std::string_view path, std::vector<JsonPathStep>& steps) {
   }
 }
 
+namespace {
+
+// Replaces `value` with the value of the first field named `name` in `object`
+// and returns whether there is one. find_field compares `name` with the field
+// name as written in the JSON, so a name with '"' or '\' can match the wrong
+// field or miss the right one. Such a name is compared with the decoded field
+// name instead, as in Spark.
+bool findField(
+    simdjson::ondemand::object& object,
+    std::string_view name,
+    simdjson::ondemand::value& value) {
+  if (name.find_first_of("\"\\") == std::string_view::npos) {
+    return !object.find_field(name).get(value);
+  }
+  for (auto field : object) {
+    if (field.error()) {
+      return false;
+    }
+    // A field name with a lone surrogate escape fails to decode and matches
+    // no name in Spark.
+    std::string_view key;
+    if (!field.unescaped_key().get(key) && key == name) {
+      return !field.value().get(value);
+    }
+  }
+  return false;
+}
+
+} // namespace
+
 bool findJsonPathValue(
     simdjson::ondemand::value& value,
     const std::vector<JsonPathStep>& steps) {
   for (const auto& step : steps) {
     if (const auto* name = std::get_if<std::string>(&step)) {
       simdjson::ondemand::object object;
-      if (value.get_object().get(object) ||
-          object.find_field(*name).get(value)) {
+      if (value.get_object().get(object) || !findField(object, *name, value)) {
         return false;
       }
     } else {

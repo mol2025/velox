@@ -89,8 +89,10 @@ JSON Functions
         * Must start with '$'.
         * Using "[index]", "['field']" or ".field" to navigate to the desired JSON object.
           An index matches only an array element, and a field only an object field.
-        * The field name in ".field" runs to the next '.' or '[', and the one in "['field']"
-          runs to the next single quote, e.g., "$['a.b]']" navigates to the field "a.b]".
+        * The field name in ".field" runs to the next '.' or '[' or the end of the path and
+          keeps trailing whitespace, e.g., the name in "$.a " and "$.a ['b']" is "a ". The one
+          in "['field']" runs to the next single quote, e.g., "$['a.b]']" navigates to the
+          field "a.b]".
         * The field name in "['field']" must not be empty or contain a single quote, and
           the index in "[index]" must be one or more digits, e.g., "$['']", "$['a'b']",
           "$[]" and "$[a]" are invalid. The index may have leading zeros, e.g., "$[01]".
@@ -108,6 +110,19 @@ JSON Functions
         SELECT get_json_object('{"a":{"n":"🧧会员"}}', '$.a'); -- '{"n":"\uD83E\uDDE7会员"}'
         SELECT get_json_object('{"a":["🥇"]}', '$.a'); -- '["\uD83E\uDD47"]'
         SELECT get_json_object('{"a":"🥇"}', '$.a'); -- '🥇'
+
+    The current implementation has the following limitations.
+
+    * Uses only the first matching field at each object step. Spark can try a later
+      field with the same name if the first is null or the rest of the path does not
+      match.
+
+    * Does not decode the escapes in a JSON field name unless the name in ``path`` has
+      ``"`` or ``\``. For example, ``$.ab`` returns NULL for ``{"a\u0062":1}``. Spark
+      returns ``1``.
+
+    * Returns NULL for an array index greater than ``9223372036854775807``. Spark fails
+      the query instead.
 
 .. spark:function:: json_array_length(jsonString) -> integer
 

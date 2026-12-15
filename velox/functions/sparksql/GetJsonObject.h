@@ -40,7 +40,8 @@ using JsonPathStep = std::variant<std::string, size_t>;
 
 // Parses `path` as Spark's JsonPathParser does and writes its steps to
 // `steps`. The path is '$' followed by any number of these steps:
-// - ".name", where the name runs to the next '.' or '['.
+// - ".name", where the name runs to the next '.' or '[' or the end of the
+//   path and keeps trailing whitespace.
 // - "['name']", where the name runs to the next single quote.
 // - "[index]", where the index is one or more digits.
 // Whitespace before a name, an index, "['" and the end of the path is skipped.
