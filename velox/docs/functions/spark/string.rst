@@ -551,6 +551,13 @@ String Functions
     Note that ``delimiter`` is always interpreted as a regular expression if it contains regex metacharacters.
     An example pitfall is ``split(path, '.')`` splits on any character rather than literal dots.
 
+    Velox matches ``delimiter`` with RE2, while Spark uses Java regular expressions, so some results differ.
+    See :doc:`regexp`. For example, RE2 ends a line only at ``\n``, while Java also ends a line at ``\r``,
+    ``\r\n``, U+0085, U+2028 and U+2029, which changes the matches of ``(?m)^`` and ``(?m)$``. RE2's ``\b``
+    and ``\B`` count only ASCII letters, digits and ``_`` as word characters. Spark also counts some
+    non-spacing marks, e.g., U+0301 after ``a``, and on Java 18 and earlier also other Unicode letters and
+    digits.
+
     For ``delimiter`` without regex metacharacters, Velox uses literal-matching fast paths. In this case, regex
     compilation is skipped and these delimiters do not count toward the ``expression.max_compiled_regexes`` cache
     limit.
@@ -568,6 +575,8 @@ String Functions
         SELECT split('aa0,', '^'); -- ["aa0,"]
         SELECT split('aa0,', 'a*'); -- ["","","0",",",""]
         SELECT split('😀', 'x*'); -- ["😀",""] (Spark returns ["?","?",""])
+        SELECT split('a\rb', '(?m)$'); -- ["a\rb",""] (Spark returns ["a","\rb",""])
+        SELECT split('éa', '\\B'); -- ["éa"] (Spark on Java 18 and earlier returns ["é","a"])
 
 .. spark:function:: startswith(left, right) -> boolean
 

@@ -274,8 +274,12 @@ struct Split {
           // RE2 tests \B on bytes, so an empty match can fall inside a
           // multi-byte character, which Java can do only between the UTF-16
           // units of a supplementary character. Skip such a match and resume
-          // the search at the end of that character.
-          size_t charEnd{searchPos};
+          // the search at the end of that character. The walk to it can start
+          // three bytes before the match: a step covers at most four bytes,
+          // all but the first of them continuation bytes, and a step from a
+          // continuation byte covers only that byte, so the walk reaches the
+          // same character end as a walk from 'searchPos'.
+          size_t charEnd{offset - searchPos > 3 ? offset - 3 : searchPos};
           while (charEnd < offset) {
             int32_t codePoint;
             charEnd += decodeUtf8CodePointOrReplacement(
@@ -290,6 +294,15 @@ struct Split {
             searchPos = charEnd;
             continue;
           }
+        }
+        if (size == 0 && offset == end && end > 0 && start[end - 1] == '\n' &&
+            !re->Match(" ", 1, 1, RE2::Anchor::ANCHOR_BOTH, nullptr, 0)) {
+          // RE2's (?m)^ matches after a final \n, but Java's multiline ^ never
+          // matches at the end of the input. Only (?m)^ tells \n from a space
+          // before the end, so this empty match is Java's only if the regex
+          // also matches after a space. A non-empty match that ends with that
+          // (?m)^, e.g., of (?m)\n^, is still kept.
+          break;
         }
         if (offset > 0 || size > 0) {
           result.add_item().setNoCopy(StringView(start + pos, offset - pos));

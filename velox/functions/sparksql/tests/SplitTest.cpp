@@ -330,26 +330,81 @@ TEST_F(SplitTest, emptyMatch) {
   // character in the Basic Multilingual Plane. Java can match between the two
   // UTF-16 units of a character outside it, such as 😀, but Velox keeps the
   // character whole. A stray continuation byte counts as one character.
-  input = {"a©", "a→", "a😀", "a\x80\x80"};
+  input = {"a©©", "a→", "a😀", "a\x80\x80", "a→→", "a a a©"};
   expected = {
-      {"a©", ""},
+      {"a©", "©", ""},
       {"a→", ""},
       {"a😀", ""},
       {"a\x80", "\x80", ""},
+      {"a→", "→", ""},
+      {"a a a©", ""},
   };
-  testSplit(input, "\\B", std::nullopt, numRows, expected);
+  testSplit(input, "\\B", std::nullopt, input.size(), expected);
+
+  // A skipped match does not count toward 'limit'.
+  expected = {
+      {"a©", "©"},
+      {"a→", ""},
+      {"a😀", ""},
+      {"a\x80", "\x80"},
+      {"a→", "→"},
+      {"a a a©", ""},
+  };
+  testSplit(input, "\\B", 2, input.size(), expected);
+
+  // RE2 counts only ASCII letters, digits and _ as word characters. Spark on
+  // Java 18 and earlier also counts é, so it matches \B before 'a' and
+  // returns ["é", "a"].
+  input = {"éa"};
+  expected = {{"éa"}};
+  testSplit(input, "\\B", std::nullopt, input.size(), expected);
 
   // Invalid UTF-8 counts as one character for each U+FFFD that Spark decodes
-  // it to, e.g., two for the overlong \xC0\x80 and four for \xF4\x90\x80\x80,
-  // which is above U+10FFFF.
-  input = {"\xC0\x80", "a\xC0\x80", "\xF4\x90\x80\x80", "a\xF4\x90\x80\x80"};
+  // it to, e.g., two for the overlong \xC0\x80, four for \xF4\x90\x80\x80,
+  // which is above U+10FFFF, and one for the encoded surrogate \xED\xA0\x80.
+  input = {
+      "\xC0\x80",
+      "a\xC0\x80",
+      "\xF4\x90\x80\x80",
+      "a\xF4\x90\x80\x80",
+      "\xED\xA0\x80",
+      "a\xED\xA0\x80",
+  };
   expected = {
       {"\xC0", "\x80", ""},
       {"a\xC0", "\x80", ""},
       {"\xF4", "\x90", "\x80", "\x80", ""},
       {"a\xF4", "\x90", "\x80", "\x80", ""},
+      {"\xED\xA0\x80", ""},
+      {"a\xED\xA0\x80", ""},
   };
-  testSplit(input, "\\B", std::nullopt, numRows, expected);
+  testSplit(input, "\\B", std::nullopt, input.size(), expected);
+
+  // RE2's (?m)^ also matches after a final \n, but Java's multiline ^ never
+  // matches at the end of the input, so that empty match is skipped.
+  input = {"a\nb\n", "a\r\nb\r\n", "a\n\n", "\n"};
+  expected = {
+      {"a\n", "b\n"},
+      {"a\r\n", "b\r\n"},
+      {"a\n", "\n"},
+      {"\n"},
+  };
+  testSplit(input, "(?m)^", std::nullopt, numRows, expected);
+
+  // Other empty matches at the end of the input are kept.
+  expected = {
+      {"a\n", "b\n", ""},
+      {"a\r\n", "b\r\n", ""},
+      {"a\n", "\n", ""},
+      {"\n", ""},
+  };
+  testSplit(input, "(?m)^|\\z", std::nullopt, numRows, expected);
+
+  // An empty match at a stray continuation byte is kept, also when the walk
+  // to the match starts inside a character, here 日.
+  input = {"ab日\n\x80"};
+  expected = {{"ab日\n", "\x80"}};
+  testSplit(input, "(?m)^", std::nullopt, input.size(), expected);
 }
 
 TEST_F(SplitTest, fastPath) {
