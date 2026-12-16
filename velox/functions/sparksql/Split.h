@@ -278,10 +278,14 @@ struct Split {
           size_t charEnd{searchPos};
           while (charEnd < offset) {
             int32_t codePoint;
-            const auto charLength =
-                tryGetUtf8CharLength(start + charEnd, end - charEnd, codePoint);
-            charEnd += charLength > 0 ? charLength : -charLength;
+            charEnd += decodeUtf8CodePointOrReplacement(
+                start + charEnd, end - charEnd, codePoint);
           }
+          // The walk ends exactly at the match when the continuation byte
+          // there does not belong to the character before it, e.g., the
+          // second byte of "\x80\x80" or of the overlong "\xC0\x80". Spark
+          // decodes such a byte to a U+FFFD of its own, so the match is
+          // between two characters and is kept.
           if (charEnd > offset) {
             searchPos = charEnd;
             continue;
@@ -306,14 +310,8 @@ struct Split {
           // Java steps over one UTF-16 unit and can split a supplementary
           // character in two. Step over the whole UTF-8 character instead.
           int32_t codePoint;
-          auto charLength =
-              tryGetUtf8CharLength(start + offset, end - offset, codePoint);
-          if (charLength <= 0) {
-            // Invalid UTF-8 character, the length of the invalid
-            // character is the absolute value of result of
-            // `tryGetUtf8CharLength`.
-            charLength = -charLength;
-          }
+          const auto charLength = decodeUtf8CodePointOrReplacement(
+              start + offset, end - offset, codePoint);
           searchPos = offset + charLength;
         }
       }

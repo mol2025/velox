@@ -327,14 +327,27 @@ TEST_F(SplitTest, emptyMatch) {
   testSplit(input, "\\b", std::nullopt, numRows, expected);
 
   // RE2 can match \B inside a multi-byte character, where Java cannot for a
-  // character in the Basic Multilingual Plane. A stray continuation byte
-  // counts as one character.
-  input = {"a©", "a→", "a\x80\x80", ""};
+  // character in the Basic Multilingual Plane. Java can match between the two
+  // UTF-16 units of a character outside it, such as 😀, but Velox keeps the
+  // character whole. A stray continuation byte counts as one character.
+  input = {"a©", "a→", "a😀", "a\x80\x80"};
   expected = {
       {"a©", ""},
       {"a→", ""},
+      {"a😀", ""},
       {"a\x80", "\x80", ""},
-      {""},
+  };
+  testSplit(input, "\\B", std::nullopt, numRows, expected);
+
+  // Invalid UTF-8 counts as one character for each U+FFFD that Spark decodes
+  // it to, e.g., two for the overlong \xC0\x80 and four for \xF4\x90\x80\x80,
+  // which is above U+10FFFF.
+  input = {"\xC0\x80", "a\xC0\x80", "\xF4\x90\x80\x80", "a\xF4\x90\x80\x80"};
+  expected = {
+      {"\xC0", "\x80", ""},
+      {"a\xC0", "\x80", ""},
+      {"\xF4", "\x90", "\x80", "\x80", ""},
+      {"a\xF4", "\x90", "\x80", "\x80", ""},
   };
   testSplit(input, "\\B", std::nullopt, numRows, expected);
 }
