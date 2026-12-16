@@ -137,10 +137,13 @@ class JsonPathNormalizer {
         break;
       }
       pairEnd = result.find(']', pairBegin);
+      if (pairEnd == std::string::npos) {
+        return "-1";
+      }
       // As in Spark, a name in square brackets without quotes must be an array
       // index.
       if (result[pairBegin + 1] != '\'') {
-        if (pairEnd == std::string::npos || pairEnd == pairBegin + 1 ||
+        if (pairEnd == pairBegin + 1 ||
             result.find_first_not_of("0123456789", pairBegin + 1) < pairEnd) {
           return "-1";
         }
@@ -148,8 +151,7 @@ class JsonPathNormalizer {
       }
       // If expected pattern, like ['a'], is not found. As in Spark, the name
       // between the quotes must not be empty or contain a single quote.
-      if (pairEnd == std::string::npos || pairEnd < pairBegin + 4 ||
-          result[pairEnd - 1] != '\'' ||
+      if (pairEnd < pairBegin + 4 || result[pairEnd - 1] != '\'' ||
           result.find('\'', pairBegin + 2) < pairEnd - 1) {
         return "-1";
       }
