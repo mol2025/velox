@@ -86,7 +86,7 @@ class RegrReplacementAggregate {
       double originN = n;
       n += otherN;
       double delta = otherAvg - avg;
-      double deltaN = n == 0.0 ? 0.0 : delta / n;
+      double deltaN = delta / n;
       avg += deltaN * otherN;
       m2 += otherM2 + delta * deltaN * originN * otherN;
     }
