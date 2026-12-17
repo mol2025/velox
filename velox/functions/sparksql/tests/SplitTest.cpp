@@ -380,26 +380,6 @@ TEST_F(SplitTest, emptyMatch) {
   };
   testSplit(input, "\\B", std::nullopt, input.size(), expected);
 
-  // RE2's (?m)^ also matches after a final \n, but Java's multiline ^ never
-  // matches at the end of the input, so that empty match is skipped.
-  input = {"a\nb\n", "a\r\nb\r\n", "a\n\n", "\n"};
-  expected = {
-      {"a\n", "b\n"},
-      {"a\r\n", "b\r\n"},
-      {"a\n", "\n"},
-      {"\n"},
-  };
-  testSplit(input, "(?m)^", std::nullopt, numRows, expected);
-
-  // Other empty matches at the end of the input are kept.
-  expected = {
-      {"a\n", "b\n", ""},
-      {"a\r\n", "b\r\n", ""},
-      {"a\n", "\n", ""},
-      {"\n", ""},
-  };
-  testSplit(input, "(?m)^|\\z", std::nullopt, numRows, expected);
-
   // An empty match at a stray continuation byte is kept, also when the walk
   // to the match starts inside a character, here 日.
   input = {"ab日\n\x80"};

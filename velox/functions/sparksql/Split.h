@@ -295,15 +295,6 @@ struct Split {
             continue;
           }
         }
-        if (size == 0 && offset == end && end > 0 && start[end - 1] == '\n' &&
-            !re->Match(" ", 1, 1, RE2::Anchor::ANCHOR_BOTH, nullptr, 0)) {
-          // RE2's (?m)^ matches after a final \n, but Java's multiline ^ never
-          // matches at the end of the input. Only (?m)^ tells \n from a space
-          // before the end, so this empty match is Java's only if the regex
-          // also matches after a space. A non-empty match that ends with that
-          // (?m)^, e.g., of (?m)\n^, is still kept.
-          break;
-        }
         if (offset > 0 || size > 0) {
           result.add_item().setNoCopy(StringView(start + pos, offset - pos));
           pos = offset + size;
