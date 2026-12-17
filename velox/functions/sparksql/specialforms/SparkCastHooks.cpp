@@ -105,7 +105,7 @@ Expected<Timestamp> SparkCastHooks::castNumberToTimestamp(
   // Spark's ANSI overflow check accepts products up to Long.MaxValue converted
   // to double, which is 2^63. So a product of 2^63 saturates in every mode.
   if constexpr (std::is_floating_point_v<T>) {
-    if (micros == -kMinTimestampMicros) {
+    if (micros == -kMinTimestampMicros) [[unlikely]] {
       return Timestamp::fromMicrosNoError(std::numeric_limits<int64_t>::max());
     }
   }
