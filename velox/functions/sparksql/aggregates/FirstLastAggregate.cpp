@@ -32,6 +32,16 @@ namespace {
 ///
 /// The function is non-deterministic because its results depends on the order
 /// of the rows which may be non-deterministic after a shuffle.
+///
+/// The intermediate state is row(value, valueSet):
+///
+///   | Intermediate | Meaning                                | Merge        |
+///   |--------------|----------------------------------------|--------------|
+///   | (v, true)    | Selected value v.                      | Candidate.   |
+///   | (NULL, true) | Selected a NULL input.                 | Candidate.   |
+///   | (any, false) | Empty partial. Nothing was selected.   | Skipped.     |
+///   | NULL         | Legacy state. Read as a selected NULL. | Candidate.   |
+///   | (any, NULL)  | Invalid.                               | VELOX_CHECK. |
 template <bool numeric, typename TData>
 class FirstLastAggregateBase
     : public SimpleNumericAggregate<TData, TData, TData> {
@@ -141,8 +151,8 @@ class FirstLastAggregateBase
       for (auto group : groups) {
         if (BaseAggregate::isInitialized(group)) {
           auto accumulator = Aggregate::value<TAccumulator>(group);
-          // If ignoreNull is true and groups are all null, accumulator will not
-          // set.
+          // The accumulator is empty when nothing was selected: no rows, only
+          // empty partials, or only nulls with ignoreNull.
           if (accumulator->has_value()) {
             accumulator->value().destroy(Aggregate::allocator_);
           }
