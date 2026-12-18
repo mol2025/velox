@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <folly/Conv.h>
 #include <folly/Likely.h>
 #include <cmath>
 #include <cstddef>
@@ -45,8 +46,9 @@ namespace detail {
 //    - Space between [ and field name (e.g., "$[' a']").
 //    - Single-quoted field name in square brackets that is empty or contains
 //      a single quote (e.g., "$['']").
-//    - Unquoted square brackets that hold anything but digits (e.g., "$[]",
-//      "$[a]").
+//    - Unquoted square brackets that hold anything but digits, or an index
+//      that does not fit in int64_t (e.g., "$[]", "$[a]",
+//      "$[18446744073709551616]").
 //    - Consecutive dots (e.g., "$..a").
 //    - Dot at the end (e.g., "$.a. ").
 class JsonPathNormalizer {
@@ -125,9 +127,10 @@ class JsonPathNormalizer {
 
  private:
   // Spark's json path requires field name surrounded by single quotes if it is
-  // specified in "[]". But simdjson lib requires not. This method just removes
-  // such single quotes to adapt to simdjson lib, e.g., converts "['a']['b']" to
-  // "[a][b]".
+  // specified in "[]". But simdjson lib requires not. This method removes such
+  // single quotes to adapt to simdjson lib, e.g., converts "['a']['b']" to
+  // "[a][b]". It also validates every pair of square brackets as Spark does,
+  // and returns "-1" if a pair is not closed or holds an invalid name or index.
   std::string removeSingleQuotes(StringView jsonPath) {
     std::string result(jsonPath.data(), jsonPath.size());
     size_t pairEnd = 0;
@@ -141,10 +144,14 @@ class JsonPathNormalizer {
         return "-1";
       }
       // As in Spark, a name in square brackets without quotes must be an array
-      // index.
+      // index that fits in a Long. simdjson wraps an index of 2^64 or more
+      // around to a valid array element.
       if (result[pairBegin + 1] != '\'') {
-        if (pairEnd == pairBegin + 1 ||
-            result.find_first_not_of("0123456789", pairBegin + 1) < pairEnd) {
+        const std::string_view index(
+            result.data() + pairBegin + 1, pairEnd - pairBegin - 1);
+        if (index.empty() ||
+            index.find_first_not_of("0123456789") != std::string_view::npos ||
+            folly::tryTo<int64_t>(index).hasError()) {
           return "-1";
         }
         continue;
