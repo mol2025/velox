@@ -244,8 +244,9 @@ concept NonDefaultNullAccumulator =
 ///   abandon partial aggregation. Returns bool, false for a null result, or
 ///   void when the result is never null.
 ///   Only functions that set default_null_behavior_ to false define it,
-///   because the adapter writes null for the others. Without it, the merge
-///   companion falls back to creating fake groups.
+///   because the adapter writes null for the others. Those that define
+///   toIntermediate must define it. Without it, the merge companion falls
+///   back to creating fake groups.
 ///
 /// Optional members of AccumulatorType:
 /// - is_fixed_size_ (default true): false when the accumulator allocates from
@@ -417,6 +418,13 @@ class SimpleAggregateAdapter : public Aggregate {
       !(aggregate_default_null_behavior_ && support_fill_empty_intermediate_),
       "Functions with default null behavior must not define "
       "fillEmptyIntermediate, because the adapter writes null for them.");
+
+  static_assert(
+      aggregate_default_null_behavior_ || !support_to_intermediate_ ||
+          support_fill_empty_intermediate_,
+      "Functions without default null behavior that define toIntermediate "
+      "must define fillEmptyIntermediate, which toIntermediate uses for "
+      "masked-out rows.");
 
   static constexpr bool support_initialize_ = support_initialize<FUNC>::value;
 
@@ -879,8 +887,8 @@ class SimpleAggregateAdapter : public Aggregate {
     writer.finish();
 
     // Masked-out rows need the intermediate result of an empty group, which is
-    // not null without default null behavior, e.g. (0, true) for Spark decimal
-    // sum.
+    // not always null without default null behavior, e.g. (0, true) for Spark
+    // decimal sum.
     if constexpr (support_fill_empty_intermediate_) {
       if (!rows.isAllSelected()) {
         fillEmptyIntermediate(rows.complement(), result);
