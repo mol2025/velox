@@ -336,6 +336,20 @@ TEST(TimeZoneMapTest, getTimeZoneID) {
   EXPECT_EQ(481, getTimeZoneID("UT-6"));
   EXPECT_EQ(1500, getTimeZoneID("UT+11"));
 
+  // UTC, GMT and UT followed by (+/-)HH:MM or (+/-)HHMM, optionally with zero
+  // seconds, keep the minutes, and Etc/GMT still flips the sign.
+  EXPECT_EQ(1'170, getTimeZoneID("UTC+05:30"));
+  EXPECT_EQ(1'185, getTimeZoneID("GMT+05:45"));
+  EXPECT_EQ(631, getTimeZoneID("UT-03:30"));
+  EXPECT_EQ(870, getTimeZoneID("GMT+00:30"));
+  EXPECT_EQ(1'170, getTimeZoneID("GMT+0530"));
+  EXPECT_EQ(1'170, getTimeZoneID("UTC+05:30:00"));
+  EXPECT_EQ(631, getTimeZoneID("GMT-033000"));
+  EXPECT_EQ(1'170, getTimeZoneID("etc/GMT-05:30"));
+  EXPECT_EQ(511, getTimeZoneID("etc/GMT+05:30"));
+  EXPECT_EQ(811, getTimeZoneID("Etc/UT-0030"));
+  EXPECT_EQ(0, getTimeZoneID("UTC-00:00"));
+
   // (+/-)XX:MM format.
   EXPECT_EQ(840, getTimeZoneID("-00:01"));
   EXPECT_EQ(0, getTimeZoneID("+00:00"));
@@ -450,6 +464,14 @@ TEST(TimeZoneMapTest, invalid) {
   VELOX_ASSERT_THROW(getTimeZoneID("etc/GMT-15"), "Unknown time zone");
   VELOX_ASSERT_THROW(getTimeZoneID("etc/GMT+ab"), "Unknown time zone");
   VELOX_ASSERT_THROW(getTimeZoneID("etc/GMT+300"), "Unknown time zone");
+
+  VELOX_ASSERT_THROW(getTimeZoneID("UTC+123"), "Unknown time zone");
+  VELOX_ASSERT_THROW(getTimeZoneID("GMT-12345"), "Unknown time zone");
+  VELOX_ASSERT_THROW(getTimeZoneID("UTC+05:30x"), "Unknown time zone");
+  VELOX_ASSERT_THROW(getTimeZoneID("UTC+05:60"), "Unknown time zone");
+  VELOX_ASSERT_THROW(getTimeZoneID("UTC+05:30:01"), "Unknown time zone");
+  VELOX_ASSERT_THROW(getTimeZoneID("UT+05:3"), "Unknown time zone");
+  EXPECT_EQ(-1, getTimeZoneID("GMT+14:01", false));
 }
 
 TEST(TimeZoneMapTest, outOfRangeID) {
