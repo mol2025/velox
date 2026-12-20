@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <limits>
+
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/exec/Aggregate.h"
 #include "velox/exec/RowContainer.h"
@@ -32,6 +34,47 @@ class MinMaxByAggregateTest : public AggregationTestBase {
   void SetUp() override {
     AggregationTestBase::SetUp();
     registerAggregateFunctions("spark_");
+  }
+
+  // Spark orders NaN above all other values, including infinity, and treats
+  // all NaNs as equal. The later row wins a tie, whether between NaNs or
+  // between -0.0 and 0.0.
+  template <typename T>
+  void testNaN() {
+    const auto nan = std::numeric_limits<T>::quiet_NaN();
+    const auto inf = std::numeric_limits<T>::infinity();
+    auto data = makeRowVector({
+        makeFlatVector<int32_t>({0, 1, 2}),
+        makeFlatVector<T>({1, nan, inf}),
+        makeFlatVector<T>({nan, 3, 2}),
+        makeFlatVector<T>({nan, nan, nan}),
+        makeFlatVector<T>({0.0, -0.0, 0.0}),
+    });
+
+    auto expected = makeRowVector({
+        makeFlatVector<int32_t>(std::vector<int32_t>({1})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({0})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({0})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({2})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({2})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({2})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({2})),
+        makeFlatVector<int32_t>(std::vector<int32_t>({2})),
+    });
+
+    AggregationTester(*this)
+        .inputs(data)
+        .aggregates({
+            "spark_max_by(c0, c1)",
+            "spark_min_by(c0, c1)",
+            "spark_max_by(c0, c2)",
+            "spark_min_by(c0, c2)",
+            "spark_max_by(c0, c3)",
+            "spark_min_by(c0, c3)",
+            "spark_max_by(c0, c4)",
+            "spark_min_by(c0, c4)",
+        })
+        .assertResults(expected);
   }
 };
 
@@ -65,6 +108,11 @@ TEST_F(MinMaxByAggregateTest, minBy) {
       .inputs(vectors)
       .aggregates({"spark_min_by(c0, c1)"})
       .assertResults(expected);
+}
+
+TEST_F(MinMaxByAggregateTest, nan) {
+  testNaN<double>();
+  testNaN<float>();
 }
 
 TEST_F(MinMaxByAggregateTest, arrayCompare) {
