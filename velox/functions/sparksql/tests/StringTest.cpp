@@ -90,6 +90,34 @@ TEST_F(StringTest, ascii) {
   EXPECT_EQ(ascii("Ȼ %($)"), 571);
   EXPECT_EQ(ascii("@£Ɇ123"), 64);
   EXPECT_EQ(ascii(std::nullopt), std::nullopt);
+
+  // Malformed UTF-8 at the start gives the code point of U+FFFD.
+  constexpr int32_t kReplacementCodePoint = 0xFFFD;
+  EXPECT_EQ(ascii("\xFF\x41"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\x80\x41"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xC3\x41"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xE4\x41\x42"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xE4\xBD\x41"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xF0\x9F\x98\x41"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xC0\x80"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xE0\x80\x80"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xED\xA0\x80"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xF4\x90\x80\x80"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xF5\x80\x80\x80"), kReplacementCodePoint);
+  EXPECT_EQ(ascii("\xC3"), kReplacementCodePoint);
+
+  // Malformed UTF-8 after a well-formed first character does not change the
+  // result.
+  EXPECT_EQ(ascii("A\xFF"), 65);
+  EXPECT_EQ(ascii("\xC3\xA9\xFF"), 233);
+
+  // A non-ASCII row sends every row of the batch, including an empty one,
+  // through call().
+  velox::test::assertEqualVectors(
+      makeFlatVector<int32_t>({0, kReplacementCodePoint}),
+      evaluate(
+          "ascii(c0)",
+          makeRowVector({makeFlatVector<std::string>({"", "\xE2\x82\x41"})})));
 }
 
 TEST_F(StringTest, bitLength) {
