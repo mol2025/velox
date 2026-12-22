@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <type_traits>
+
 #include "velox/functions/lib/aggregates/MinMaxByAggregatesBase.h"
 #include "velox/type/FloatingPointUtil.h"
 
