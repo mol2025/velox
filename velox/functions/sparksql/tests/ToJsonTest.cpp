@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "velox/functions/sparksql/ToJson.h"
 #include "velox/common/base/SimdUtil.h"
 #include "velox/common/base/tests/GTestUtils.h"
 #include "velox/common/testutil/OptionalEmpty.h"
@@ -57,21 +58,109 @@ TEST_F(ToJsonTest, basicStruct) {
 
 TEST_F(ToJsonTest, fieldNames) {
   disableJsonIgnoreNullFields();
-  // Spark escapes field names the same way as string values.
-  auto nested = makeRowVector({"\x1f"}, {makeFlatVector<int64_t>({7, 8, 9})});
-  auto input = makeRowVector(
-      {"a\"b", "c\\d", "e\nf"},
-      {
-          makeFlatVector<int64_t>({1, 2, 3}),
-          makeNullableFlatVector<int64_t>({std::nullopt, 5, 6}),
-          nested,
-      });
-  auto expected = makeFlatVector<std::string>({
-      R"({"a\"b":1,"c\\d":null,"e\nf":{"\u001F":7}})",
-      R"({"a\"b":2,"c\\d":5,"e\nf":{"\u001F":8}})",
-      R"({"a\"b":3,"c\\d":6,"e\nf":{"\u001F":9}})",
-  });
-  testToJson(input, expected);
+  {
+    // Spark escapes field names the same way as string values.
+    auto nested = makeRowVector({"\x1f"}, {makeFlatVector<int64_t>({7, 8, 9})});
+    auto input = makeRowVector(
+        {"a\"b", "c\\d", "e\nf"},
+        {
+            makeFlatVector<int64_t>({1, 2, 3}),
+            makeNullableFlatVector<int64_t>({std::nullopt, 5, 6}),
+            nested,
+        });
+    auto expected = makeFlatVector<std::string>({
+        R"({"a\"b":1,"c\\d":null,"e\nf":{"\u001F":7}})",
+        R"({"a\"b":2,"c\\d":5,"e\nf":{"\u001F":8}})",
+        R"({"a\"b":3,"c\\d":6,"e\nf":{"\u001F":9}})",
+    });
+    testToJson(input, expected);
+  }
+  {
+    // A name that needs no escape is copied unchanged next to one that does.
+    auto input = makeRowVector(
+        {"ok", "a\"b"},
+        {
+            makeFlatVector<int64_t>({1, 2, 3}),
+            makeFlatVector<int64_t>({4, 5, 6}),
+        });
+    auto expected = makeFlatVector<std::string>({
+        R"({"ok":1,"a\"b":4})",
+        R"({"ok":2,"a\"b":5})",
+        R"({"ok":3,"a\"b":6})",
+    });
+    testToJson(input, expected);
+  }
+  {
+    // Only the name of a struct in an array needs an escape.
+    auto elements =
+        makeRowVector({"x\"y"}, {makeFlatVector<int64_t>({1, 2, 3})});
+    auto input = makeRowVector({"a"}, {makeArrayVector({0, 1, 2}, elements)});
+    auto expected = makeFlatVector<std::string>({
+        R"({"a":[{"x\"y":1}]})",
+        R"({"a":[{"x\"y":2}]})",
+        R"({"a":[{"x\"y":3}]})",
+    });
+    testToJson(input, expected);
+  }
+  {
+    // The child vector names its field differently from the declared type,
+    // which Velox allows because it compares only kinds. to_json writes the
+    // name of the child vector, so it must escape that name.
+    auto input = std::make_shared<RowVector>(
+        pool(),
+        ROW("a", ROW("x", BIGINT())),
+        nullptr,
+        3,
+        std::vector<VectorPtr>{
+            makeRowVector({"x\"y"}, {makeFlatVector<int64_t>({1, 2, 3})}),
+        });
+    auto expected = makeFlatVector<std::string>({
+        R"({"a":{"x\"y":1}})",
+        R"({"a":{"x\"y":2}})",
+        R"({"a":{"x\"y":3}})",
+    });
+    testToJson(input, expected);
+  }
+}
+
+TEST_F(ToJsonTest, fieldNameEscapeCache) {
+  // The input type has 17 struct types. These are the root, 13 fields, a
+  // struct in one of these fields, and the structs in an array and in a map.
+  // So the cache keeps 17 entries and clears them for the 18th type.
+  std::vector<std::string> names{"nested", "array", "map"};
+  std::vector<TypePtr> types{
+      ROW("a", ROW("b", BIGINT())),
+      ARRAY(ROW("a", BIGINT())),
+      MAP(VARCHAR(), ROW("a", BIGINT())),
+  };
+  for (auto i = 0; i < 12; ++i) {
+    names.push_back("f" + std::to_string(i));
+    types.push_back(ROW("a", BIGINT()));
+  }
+  detail::FieldNameEscapeCache cache{*ROW(std::move(names), std::move(types))};
+
+  const auto quoted = ROW("a\"b", BIGINT());
+  EXPECT_TRUE(cache.needsEscape(quoted));
+  std::vector<std::weak_ptr<const Type>> plainTypes;
+  for (auto i = 0; i < 16; ++i) {
+    const auto plain = ROW("a" + std::to_string(i), BIGINT());
+    EXPECT_FALSE(cache.needsEscape(plain));
+    plainTypes.push_back(plain);
+  }
+  const auto countLiveTypes = [&]() {
+    return std::count_if(
+        plainTypes.begin(), plainTypes.end(), [](const auto& type) {
+          return !type.expired();
+        });
+  };
+  // The cache keeps alive each type that it holds.
+  EXPECT_EQ(quoted.use_count(), 2);
+  EXPECT_EQ(countLiveTypes(), 16);
+
+  EXPECT_FALSE(cache.needsEscape(ROW("b", BIGINT())));
+  EXPECT_EQ(quoted.use_count(), 1);
+  EXPECT_EQ(countLiveTypes(), 0);
+  EXPECT_TRUE(cache.needsEscape(quoted));
 }
 
 TEST_F(ToJsonTest, basicArray) {
@@ -182,6 +271,30 @@ TEST_F(ToJsonTest, controlCharacters) {
     });
     testToJson(input, expected);
   }
+}
+
+TEST_F(ToJsonTest, unescapedCharacters) {
+  // Spark copies '/', DEL, U+2028 and U+2029 unchanged, also when one of them
+  // is the whole string, and writes empty names, keys and values as "".
+  const std::string text =
+      "a/b\x7f"
+      "\u2028\u2029";
+  const std::string name =
+      "/\x7f"
+      "\u2028";
+  auto elements = makeRowVector(
+      {"", name},
+      {makeFlatVector<std::string>({"", text, "/"}),
+       makeMapVector<std::string, std::string>(
+           {{{"", ""}}, {{text, text}}, {{"\x7f", "\u2029"}}})});
+  auto input = makeRowVector({"a"}, {makeArrayVector({0, 1, 2}, elements)});
+  auto expected = makeFlatVector<std::string>({
+      R"({"a":[{"":"",")" + name + R"(":{"":""}}]})",
+      R"({"a":[{"":")" + text + R"(",")" + name + R"(":{")" + text + R"(":")" +
+          text + R"("}}]})",
+      R"({"a":[{"":"/",")" + name + "\":{\"\x7f\":\"\u2029\"}}]}",
+  });
+  testToJson(input, expected);
 }
 
 TEST_F(ToJsonTest, longStrings) {

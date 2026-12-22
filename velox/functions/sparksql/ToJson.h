@@ -15,25 +15,29 @@
  */
 #pragma once
 
+#include <folly/container/F14Map.h>
 #include <vector>
-#include "velox/common/base/SimdUtil.h"
 #include "velox/common/encode/Base64.h"
 #include "velox/expression/ComplexViewTypes.h"
 #include "velox/expression/VectorReaders.h"
 #include "velox/functions/lib/DateTimeFormatter.h"
 #include "velox/functions/lib/TimeUtils.h"
-#include "velox/functions/prestosql/json/JsonStringUtil.h"
 #include "velox/functions/sparksql/SparkQueryConfig.h"
 #include "velox/type/DecimalUtil.h"
 
 namespace facebook::velox::functions::sparksql {
 namespace detail {
 
+class FieldNameEscapeCache;
+
 struct JsonOptions {
   const tz::TimeZone* timeZone;
 
   // Whether to ignore null fields during json generating.
   const bool ignoreNullFields{true};
+
+  // Tells whether a field name of a struct type needs an escape.
+  FieldNameEscapeCache& fieldNameEscapes;
 };
 
 template <typename T>
@@ -189,48 +193,41 @@ inline void toJson<TypeKind::DOUBLE>(
   append(value, result, isMapKey);
 }
 
-// Returns the position of the first quote, backslash or byte below 0x20 at or
-// after 'begin' in 'value', or the size of 'value' if there is none.
-inline size_t findEscape(std::string_view value, size_t begin) {
-  constexpr size_t kBatchSize = xsimd::batch<uint8_t>::size;
-  const auto* data = reinterpret_cast<const uint8_t*>(value.data());
-  const auto space = xsimd::broadcast<uint8_t>(0x20);
-  const auto quote = xsimd::broadcast<uint8_t>('"');
-  const auto backslash = xsimd::broadcast<uint8_t>('\\');
-  auto i = begin;
-  for (; i + kBatchSize <= value.size(); i += kBatchSize) {
-    const auto batch = xsimd::batch<uint8_t>::load_unaligned(data + i);
-    const auto mask = static_cast<uint32_t>(
-        simd::toBitMask(batch < space || batch == quote || batch == backslash));
-    if (mask != 0) {
-      return i + __builtin_ctz(mask);
-    }
-  }
-  for (; i < value.size(); ++i) {
-    if (data[i] < 0x20 || data[i] == '"' || data[i] == '\\') {
-      return i;
-    }
-  }
-  return value.size();
-}
-
 // Appends 'value' escaped as Spark's JSON generator escapes valid UTF-8
 // strings and field names. Only quote, backslash and bytes below 0x20 are
 // escaped. Every other byte is copied unchanged, so invalid UTF-8 is not
 // repaired.
-inline void appendEscaped(std::string_view value, std::string& result) {
-  size_t begin{0};
-  for (auto i = findEscape(value, begin); i < value.size();
-       i = findEscape(value, begin)) {
-    result.append(value.data() + begin, i - begin);
-    char escape[6];
-    char* end{escape};
-    encodeAscii(static_cast<int8_t>(value[i]), end);
-    result.append(escape, end);
-    begin = i + 1;
-  }
-  result.append(value.data() + begin, value.size() - begin);
-}
+void appendEscaped(std::string_view value, std::string& result);
+
+// Remembers whether a field name of a struct type needs an escape, so the
+// names of a type are scanned once and not once per row. The key is the type
+// of the vector, because to_json writes its names. Velox compares only the
+// kinds of a child vector type and the declared type, so their names can
+// differ. Each entry keeps its type alive, so no other type can get its
+// address.
+class FieldNameEscapeCache {
+ public:
+  // Creates a cache that keeps at most one entry.
+  FieldNameEscapeCache() = default;
+
+  // Creates a cache that keeps one entry for each struct type in 'inputType'.
+  // In one batch, the input has at most one vector type for each of these
+  // struct types. So the cache clears its entries at most once per batch.
+  explicit FieldNameEscapeCache(const Type& inputType);
+
+  // Returns whether a field name of 'rowType' needs an escape.
+  bool needsEscape(const TypePtr& rowType);
+
+ private:
+  // The number of entries that the cache keeps before it clears them.
+  size_t maxEntries_{0};
+
+  // Maps a struct type to whether a field name of it needs an escape.
+  folly::F14FastMap<TypePtr, bool> entries_;
+};
+
+// Appends a struct field name, with escapes if 'escape' is true.
+void appendFieldName(std::string_view name, bool escape, std::string& result);
 
 template <>
 inline void toJson<TypeKind::VARCHAR>(
@@ -309,6 +306,8 @@ inline void toJson<TypeKind::ROW>(
     bool isMapKey) {
   auto rowType = std::static_pointer_cast<const RowType>(input.type());
   auto row = input.castTo<DynamicRow>();
+  const bool escapeNames =
+      !isMapKey && options.fieldNameEscapes.needsEscape(input.type());
   result.append(isMapKey ? "[" : "{");
   bool commaBefore = false;
   for (int i = 0; i < rowType->size(); i++) {
@@ -319,7 +318,7 @@ inline void toJson<TypeKind::ROW>(
       }
       if (!isMapKey) {
         result.append("\"");
-        appendEscaped(rowType->nameOf(i), result);
+        appendFieldName(rowType->nameOf(i), escapeNames, result);
         result.append("\":");
       }
       VELOX_DYNAMIC_TYPE_DISPATCH_ALL(
@@ -341,7 +340,7 @@ inline void toJson<TypeKind::ROW>(
         result.append(",");
       }
       result.append("\"");
-      appendEscaped(rowType->nameOf(i), result);
+      appendFieldName(rowType->nameOf(i), escapeNames, result);
       result.append("\":null");
       commaBefore = true;
     }
@@ -438,6 +437,7 @@ struct ToJsonFunction {
     sessionTimezone_ = getTimeZoneFromConfig(config);
     ignoreNullFields_ =
         !preserveNullFields && SparkQueryConfig{config}.jsonIgnoreNullFields();
+    fieldNameEscapes_ = detail::FieldNameEscapeCache{*inputTypes[0]};
   }
 
   FOLLY_ALWAYS_INLINE bool call(
@@ -495,7 +495,10 @@ struct ToJsonFunction {
         input,
         res,
         detail::JsonOptions{
-            .timeZone = timeZone, .ignoreNullFields = ignoreNullFields_});
+            .timeZone = timeZone,
+            .ignoreNullFields = ignoreNullFields_,
+            .fieldNameEscapes = fieldNameEscapes_,
+        });
     result.resize(res.size());
     std::memcpy(result.data(), res.c_str(), res.size());
     return true;
@@ -503,6 +506,8 @@ struct ToJsonFunction {
 
   const tz::TimeZone* sessionTimezone_;
   bool ignoreNullFields_;
+  // Tells, for each struct type of the input, whether a name needs an escape.
+  detail::FieldNameEscapeCache fieldNameEscapes_;
 };
 
 } // namespace facebook::velox::functions::sparksql
