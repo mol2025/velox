@@ -25,7 +25,7 @@ namespace facebook::velox::functions::aggregate {
 /// identity mapping or 'rows' is empty. Otherwise, fills 'baseRowsHolder' and
 /// returns a pointer to it. 'decoded' must have been decoded with 'rows'.
 const SelectivityVector* getBaseRows(
-    DecodedVector& decoded,
+    const DecodedVector& decoded,
     const SelectivityVector& rows,
     SelectivityVector& baseRowsHolder);
 

@@ -19,23 +19,32 @@
 namespace facebook::velox::functions::aggregate {
 
 const SelectivityVector* getBaseRows(
-    DecodedVector& decoded,
+    const DecodedVector& decoded,
     const SelectivityVector& rows,
     SelectivityVector& baseRowsHolder) {
   if (decoded.isIdentityMapping() || !rows.hasSelections()) {
     return &rows;
   }
 
-  baseRowsHolder.resizeFill(decoded.base()->size(), false);
   if (decoded.isConstantMapping()) {
-    if (!decoded.isNullAt(rows.begin())) {
-      baseRowsHolder.setValid(decoded.index(rows.begin()), true);
-      baseRowsHolder.updateBounds();
+    // End the rows at the constant row, so a large base does not cost a large
+    // bitmap. A null constant reads no base row, and its index can be invalid.
+    if (decoded.isNullAt(rows.begin())) {
+      baseRowsHolder.resizeFill(0, false);
+    } else {
+      const auto baseRow = decoded.index(rows.begin());
+      baseRowsHolder.resizeFill(baseRow + 1, false);
+      baseRowsHolder.setValid(baseRow, true);
     }
   } else {
-    velox::translateToInnerRows(
-        rows, decoded.indices(), decoded.nulls(&rows), baseRowsHolder);
+    baseRowsHolder.resizeFill(decoded.base()->size(), false);
+    rows.applyToSelected([&](vector_size_t row) {
+      if (!decoded.isNullAt(row)) {
+        baseRowsHolder.setValid(decoded.index(row), true);
+      }
+    });
   }
+  baseRowsHolder.updateBounds();
   return &baseRowsHolder;
 }
 
