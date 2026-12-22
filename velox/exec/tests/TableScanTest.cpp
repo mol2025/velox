@@ -4670,32 +4670,48 @@ TEST_F(TableScanTest, aggregationPushdownRleV1) {
   // the hook on separate paths for columns with and without nulls. Each value
   // of c1 is unique, so each group has one row, and a value passed to the hook
   // for the wrong row or for a null changes the result. The filter on c0
-  // leaves sparse rows to load.
+  // leaves sparse rows to load. The scan reads all rows at once, or 999 rows
+  // at a time. With 999 rows, runs continue from one read to the next.
   for (const auto* column : {"c2", "c3", "c4", "c5"}) {
     for (const auto* function : {"sum", "max"}) {
       for (const bool filter : {false, true}) {
-        const auto aggregate = fmt::format("{}({})", function, column);
-        SCOPED_TRACE(fmt::format("{}, filter: {}", aggregate, filter));
-        auto plan = PlanBuilder()
-                        .tableScan(
-                            data->rowType(),
-                            filter ? std::vector<std::string>{"c0 < 5"}
-                                   : std::vector<std::string>{})
-                        .singleAggregation({"c1"}, {aggregate})
-                        .planNode();
-        auto task = assertQuery(
-            plan,
-            {exec::test::HiveConnectorSplitBuilder(filePath)
-                 .fileFormat(dwio::common::FileFormat::ORC)
-                 .build()},
-            fmt::format(
-                "SELECT c1, {} FROM tmp {} GROUP BY 1",
-                aggregate,
-                filter ? "WHERE c0 < 5" : ""));
-        EXPECT_EQ(
-            PlanNodeStats::extract(task->taskStats(), plan->id())
-                .customSum("loadedToValueHook"),
-            filter ? kSize / 2 : kSize);
+        for (const int32_t batchRows : {kSize, 999}) {
+          const auto aggregate = fmt::format("{}({})", function, column);
+          SCOPED_TRACE(
+              fmt::format(
+                  "{}, filter: {}, batchRows: {}",
+                  aggregate,
+                  filter,
+                  batchRows));
+          auto plan = PlanBuilder()
+                          .tableScan(
+                              data->rowType(),
+                              filter ? std::vector<std::string>{"c0 < 5"}
+                                     : std::vector<std::string>{})
+                          .singleAggregation({"c1"}, {aggregate})
+                          .planNode();
+          auto task =
+              AssertQueryBuilder(plan, duckDbQueryRunner_)
+                  .split(
+                      exec::test::HiveConnectorSplitBuilder(filePath)
+                          .fileFormat(dwio::common::FileFormat::ORC)
+                          .build())
+                  .config(
+                      QueryConfig::kTableScanOutputBatchRowsOverride, batchRows)
+                  .assertResults(
+                      fmt::format(
+                          "SELECT c1, {} FROM tmp {} GROUP BY 1",
+                          aggregate,
+                          filter ? "WHERE c0 < 5" : ""));
+          const auto aggregationStatistics =
+              PlanNodeStats::extract(task->taskStats(), plan->id());
+          EXPECT_EQ(
+              aggregationStatistics.customSum("loadedToValueHook"),
+              filter ? kSize / 2 : kSize);
+          EXPECT_EQ(
+              aggregationStatistics.inputVectors,
+              (kSize + batchRows - 1) / batchRows);
+        }
       }
     }
   }
