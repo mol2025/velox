@@ -92,19 +92,30 @@ TEST_F(StringTest, ascii) {
   EXPECT_EQ(ascii(std::nullopt), std::nullopt);
 
   // Malformed UTF-8 at the start gives the code point of U+FFFD.
-  constexpr int32_t kReplacementCodePoint = 0xFFFD;
-  EXPECT_EQ(ascii("\xFF\x41"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\x80\x41"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xC3\x41"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xE4\x41\x42"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xE4\xBD\x41"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xF0\x9F\x98\x41"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xC0\x80"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xE0\x80\x80"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xED\xA0\x80"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xF4\x90\x80\x80"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xF5\x80\x80\x80"), kReplacementCodePoint);
-  EXPECT_EQ(ascii("\xC3"), kReplacementCodePoint);
+  constexpr int32_t kReplacementCodePoint{0xFFFD};
+  for (const auto& input : std::vector<std::string>{
+           // An invalid byte and a lone continuation byte.
+           "\xFF\x41",
+           "\x80\x41",
+           // Incomplete sequences followed by an ASCII byte.
+           "\xC3\x41",
+           "\xE4\x41\x42",
+           "\xE4\xBD\x41",
+           "\xF0\x9F\x98\x41",
+           // Overlong encodings.
+           "\xC0\x80",
+           "\xE0\x80\x80",
+           // A surrogate.
+           "\xED\xA0\x80",
+           // Code points above U+10FFFF.
+           "\xF4\x90\x80\x80",
+           "\xF5\x80\x80\x80",
+           // An incomplete sequence at the end of the string.
+           "\xC3",
+       }) {
+    SCOPED_TRACE(::testing::PrintToString(input));
+    EXPECT_EQ(ascii(input), kReplacementCodePoint);
+  }
 
   // Malformed UTF-8 after a well-formed first character does not change the
   // result.
