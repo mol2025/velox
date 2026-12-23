@@ -3748,6 +3748,61 @@ TEST_F(VectorTest, rowCopyWithUnprojectedChild) {
   }
 
   {
+    // The copy writes each row of 'b', so 'b' gets no nulls buffer. As in
+    // other new vectors, the null count of 'b' is not set.
+    SCOPED_TRACE("Unprojected target and a copy of all rows");
+    auto source = makeRow({10, 20, 30}, makeFlatVector<int64_t>({40, 50, 60}));
+    for (auto useCopyRanges : {false, true}) {
+      SCOPED_TRACE(useCopyRanges ? "copyRanges" : "copy");
+      auto target = makeRow({1, 2, 3}, nullptr);
+      if (useCopyRanges) {
+        BaseVector::CopyRange range = {0, 0, 3};
+        target->copyRanges(source.get(), folly::Range(&range, 1));
+      } else {
+        target->copy(source.get(), SelectivityVector(3), nullptr);
+      }
+      target->validate({});
+      test::assertEqualVectors(source, target);
+      ASSERT_NE(target->childAt(1), nullptr);
+      EXPECT_FALSE(target->childAt(1)->mayHaveNulls());
+      EXPECT_FALSE(target->childAt(1)->getNullCount().has_value());
+    }
+  }
+
+  {
+    // 'b' is a row, and the source did not project its field 'c'. The copy
+    // writes each row of 'b' and drops 'c', so no row has a null.
+    SCOPED_TRACE("Unprojected row target and a copy of all rows");
+    const auto innerType = ROW({"c"}, BIGINT());
+    const auto outerType = ROW({"a", "b"}, {BIGINT(), innerType});
+    auto makeOuterRow = [&](const std::vector<int64_t>& a, const VectorPtr& b) {
+      return std::make_shared<RowVector>(
+          pool(),
+          outerType,
+          nullptr,
+          a.size(),
+          std::vector<VectorPtr>{makeFlatVector<int64_t>(a), b});
+    };
+    auto source = makeOuterRow(
+        {10, 20, 30},
+        std::make_shared<RowVector>(
+            pool(), innerType, nullptr, 3, std::vector<VectorPtr>{nullptr}));
+    for (auto useCopyRanges : {false, true}) {
+      SCOPED_TRACE(useCopyRanges ? "copyRanges" : "copy");
+      auto target = makeOuterRow({1, 2, 3}, nullptr);
+      if (useCopyRanges) {
+        BaseVector::CopyRange range = {0, 0, 3};
+        target->copyRanges(source.get(), folly::Range(&range, 1));
+      } else {
+        target->copy(source.get(), SelectivityVector(3), nullptr);
+      }
+      target->validate({});
+      test::assertEqualVectors(source, target);
+      EXPECT_FALSE(target->mayHaveNullsRecursive());
+    }
+  }
+
+  {
     // A copy of all rows keeps 'b' null.
     SCOPED_TRACE("Deep copy of an unprojected row");
     auto source = makeRow({1, 2, 3}, nullptr);

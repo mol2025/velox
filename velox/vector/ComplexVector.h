@@ -228,7 +228,9 @@ class RowVector : public BaseVector {
     }
 
     for (const auto& child : children_) {
-      if (child->mayHaveNullsRecursive()) {
+      // A null child is a field that was not projected. Skip it, as
+      // containsNullAt() does.
+      if (child != nullptr && child->mayHaveNullsRecursive()) {
         return true;
       }
     }

@@ -523,6 +523,7 @@ void RowVector::copyChildRanges(
       continue;
     }
 
+    bool newChild = false;
     if (child == nullptr) {
       // The target did not project this field. Create the child only if a
       // copied row is not null. The other rows get nulls.
@@ -532,6 +533,7 @@ void RowVector::copyChildRanges(
       child = BaseVector::create(
           type()->asRow().childAt(i), std::max(size(), maxTargetIndex), pool());
       bits::fillBits(child->mutableRawNulls(), 0, child->size(), bits::kNull);
+      newChild = true;
     } else {
       ensureChildWritable(i);
       if (rawNulls_ != nullptr && child->type()->isRow() &&
@@ -550,6 +552,13 @@ void RowVector::copyChildRanges(
     }
 
     child->copyRanges(sourceChild->loadedVector(), sourceRanges);
+    if (newChild && child->rawNulls() != nullptr &&
+        bits::isAllSet(child->rawNulls(), 0, child->size(), bits::kNotNull)) {
+      // No row is null, for example after a copy of all rows. A child that
+      // copy() creates has no nulls buffer and no null count in this case.
+      child->resetNulls();
+      child->resetDataDependentFlags(nullptr);
+    }
   }
   invalidateContainsLazyNotLoaded();
 }
