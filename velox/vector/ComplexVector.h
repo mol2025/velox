@@ -157,6 +157,10 @@ class RowVector : public BaseVector {
 
   void setType(const TypePtr& type) override;
 
+  // BaseVector's copy() of one range calls copyRanges(), which allocates no
+  // buffers in proportion to the target's size.
+  using BaseVector::copy;
+
   /// A null child is a field that was not projected. The copy functions below
   /// copy child values only to the copied rows that get a non-null value.
   /// - If 'source' did not project a child, these rows get nulls in the child.
@@ -165,15 +169,10 @@ class RowVector : public BaseVector {
   /// - If this vector did not project a child, the copy creates the child only
   ///   if a copied row gets a non-null value. The other rows get nulls.
   /// - A field that neither side projects stays null.
-  /// If both sides project a row child, that child also gets nulls at the rows
-  /// where this vector is null after the copy. This step runs only if a copied
-  /// row gets a non-null value.
-  void copy(
-      const BaseVector* source,
-      vector_size_t targetIndex,
-      vector_size_t sourceIndex,
-      vector_size_t count) override;
-
+  /// If both sides project a row child and the copy can drop a field below it,
+  /// that child also gets nulls at the rows where this vector is null after the
+  /// copy, so that the drop sees only the rows where this vector is not null.
+  /// This step runs only if a copied row gets a non-null value.
   void copy(
       const BaseVector* source,
       const SelectivityVector& rows,
@@ -274,7 +273,7 @@ class RowVector : public BaseVector {
   /// any unloaded lazy.
   ///
   /// This is used for example in writing Nimble ArrayWithOffsets and
-  /// SlidingWindowMap.
+  /// MapWithOffsets.
   static VectorPtr pushDictionaryToRowVectorLeaves(const VectorPtr& input);
 
   VectorPtr& rawVectorForBatchReader() {
@@ -282,6 +281,15 @@ class RowVector : public BaseVector {
   }
 
  private:
+  // Copies 'sourceRanges' of 'sourceChildren' into the children of this
+  // vector, making each child writable at the rows of 'targetRanges'.
+  // 'sourceChildren' has one vector per child, null where the source has no
+  // child.
+  void copyChildRanges(
+      const std::vector<VectorPtr>& sourceChildren,
+      const folly::Range<const CopyRange*>& sourceRanges,
+      const folly::Range<const CopyRange*>& targetRanges);
+
   vector_size_t childSize() const {
     bool allConstant = false;
     for (auto& child : children_) {
