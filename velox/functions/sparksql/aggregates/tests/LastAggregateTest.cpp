@@ -34,10 +34,8 @@ class LastAggregateTest : public aggregate::test::AggregationTestBase {
     registerAggregateFunctions("spark_");
   }
 
-  // spark_last leaves the boolean field of its intermediate result unset, so
-  // extracting the intermediate result twice can give different values.
   AggregationTester tester() {
-    return AggregationTester(*this).disableIncremental();
+    return AggregationTester(*this);
   }
 
   // A spark_last aggregate with one initialized group.
@@ -268,7 +266,6 @@ TEST_F(LastAggregateTest, unknownInput) {
 }
 
 TEST_F(LastAggregateTest, unknownIntermediateAndFinalInputs) {
-  auto intermediateType = ROW({UNKNOWN(), BOOLEAN()});
   auto intermediateRows = makeRowVector({
       makeAllNullFlatVector<UnknownValue>(2),
       makeFlatVector<bool>({false, true}),
@@ -282,8 +279,14 @@ TEST_F(LastAggregateTest, unknownIntermediateAndFinalInputs) {
           .planNode();
   AssertQueryBuilder(intermediatePlan)
       .assertResults(makeRowVector({
-          BaseVector::createNullConstant(intermediateType, 1, pool()),
-          BaseVector::createNullConstant(intermediateType, 1, pool()),
+          makeRowVector({
+              makeAllNullFlatVector<UnknownValue>(1),
+              makeFlatVector<bool>({true}),
+          }),
+          makeRowVector({
+              makeAllNullFlatVector<UnknownValue>(1),
+              makeFlatVector<bool>({false}),
+          }),
       }));
 
   auto finalPlan = PlanBuilder()
@@ -589,10 +592,18 @@ TEST_F(LastAggregateTest, varcharGlobal) {
 
 TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
   const auto intermediate = makeRowVector({
-      makeFlatVector<std::string>({std::string(256, 'x')}),
-      makeFlatVector<bool>({false}),
+      makeNullableFlatVector<std::string>(
+          {std::nullopt, std::string(256, 'x'), std::nullopt}),
+      makeFlatVector<bool>({false, true, true}),
   });
-  const auto nullIntermediate =
+  const auto wrapIntermediate = [&](vector_size_t index) {
+    return BaseVector::wrapInDictionary(
+        nullptr, makeIndices({index}), 1, intermediate);
+  };
+  const auto emptyIntermediate = wrapIntermediate(0);
+  const auto valueIntermediate = wrapIntermediate(1);
+  const auto selectedNullIntermediate = wrapIntermediate(2);
+  const VectorPtr nullRowIntermediate =
       makeRowVector(intermediate->children(), [](auto) { return true; });
   const SelectivityVector rows(1);
 
@@ -600,19 +611,29 @@ TEST_F(LastAggregateTest, releasesValueOnNullIntermediate) {
     SCOPED_TRACE(singleGroup ? "single group" : "grouped");
     auto last =
         makeLastAggregateGroup(core::AggregationNode::Step::kSingle, VARCHAR());
-    addIntermediateResults(last, intermediate, rows, singleGroup);
-    ASSERT_GT(last.rowContainer->stringAllocator().currentBytes(), 0);
-    EXPECT_EQ(
-        last.rowContainer->rowSize(last.group) -
-            last.rowContainer->fixedRowSize(),
-        last.rowContainer->stringAllocator().currentBytes());
-    addIntermediateResults(last, nullIntermediate, rows, singleGroup);
-    EXPECT_EQ(last.rowContainer->stringAllocator().currentBytes(), 0);
-    EXPECT_EQ(
-        last.rowContainer->rowSize(last.group) -
-            last.rowContainer->fixedRowSize(),
-        0);
-    EXPECT_TRUE(extractValue(last)->isNullAt(0));
+    for (const auto& nullIntermediate :
+         {selectedNullIntermediate, nullRowIntermediate}) {
+      SCOPED_TRACE(
+          nullIntermediate == nullRowIntermediate ? "NULL row" : "NULL value");
+      addIntermediateResults(last, valueIntermediate, rows, singleGroup);
+      const auto selectedBytes =
+          last.rowContainer->stringAllocator().currentBytes();
+      ASSERT_GT(selectedBytes, 0);
+      EXPECT_EQ(
+          last.rowContainer->rowSize(last.group) -
+              last.rowContainer->fixedRowSize(),
+          selectedBytes);
+      addIntermediateResults(last, emptyIntermediate, rows, singleGroup);
+      EXPECT_EQ(
+          last.rowContainer->stringAllocator().currentBytes(), selectedBytes);
+      addIntermediateResults(last, nullIntermediate, rows, singleGroup);
+      EXPECT_EQ(last.rowContainer->stringAllocator().currentBytes(), 0);
+      EXPECT_EQ(
+          last.rowContainer->rowSize(last.group) -
+              last.rowContainer->fixedRowSize(),
+          0);
+      EXPECT_TRUE(extractValue(last)->isNullAt(0));
+    }
   }
 }
 

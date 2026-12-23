@@ -26,6 +26,7 @@
 #include <fmt/format.h>
 #include <folly/String.h>
 #include <folly/Synchronized.h>
+#include <folly/init/Init.h>
 #include <folly/json.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -417,11 +418,9 @@ class PaimonDataSinkTest : public exec::test::HiveConnectorTestBase {
       const std::vector<RowVectorPtr>& expected) {
     const auto& handle = *written.handle;
     const auto& rowType = handle.rowType();
-    std::vector<int32_t> fieldIds;
     connector::ColumnHandleMap assignments;
     for (column_index_t i = 0; i < rowType->size(); ++i) {
       const auto& name = rowType->nameOf(i);
-      fieldIds.emplace_back(handle.fieldIds()[i].id);
       assignments[name] = std::make_shared<PaimonColumnHandle>(
           name,
           handle.fieldIds()[i].id,
@@ -433,7 +432,7 @@ class PaimonDataSinkTest : public exec::test::HiveConnectorTestBase {
         "paimon_table",
         handle.schemaId(),
         rowType,
-        fieldIds,
+        handle.fieldIds(),
         PaimonTableType::kAppendOnly,
         /*partitionNames=*/std::vector<std::string>{},
         /*options=*/std::unordered_map<std::string, std::string>{},
@@ -1234,3 +1233,11 @@ TEST_F(PaimonDataSinkTest, tableWriter) {
 
 } // namespace
 } // namespace facebook::velox::connector::paimon
+
+// Initializes folly, which gtest_main does not. The queries of these tests use
+// folly singletons, such as the Timekeeper that a failed query waits on.
+int main(int argc, char** argv) {
+  testing::InitGoogleTest(&argc, argv);
+  folly::Init init{&argc, &argv, false};
+  return RUN_ALL_TESTS();
+}
