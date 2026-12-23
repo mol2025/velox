@@ -34,6 +34,16 @@ namespace {
 ///
 /// The function is non-deterministic because its results depends on the order
 /// of the rows which may be non-deterministic after a shuffle.
+///
+/// The intermediate state is row(value, valueSet):
+///
+///   | Intermediate | Meaning                                | Merge        |
+///   |--------------|----------------------------------------|--------------|
+///   | (v, true)    | Selected value v.                      | Candidate.   |
+///   | (NULL, true) | Selected a NULL input.                 | Candidate.   |
+///   | (any, false) | Empty partial. Nothing was selected.   | Skipped.     |
+///   | NULL         | Legacy state. Read as a selected NULL. | Candidate.   |
+///   | (any, NULL)  | Invalid.                               | VELOX_CHECK. |
 template <bool numeric, typename TData>
 class FirstLastAggregateBase
     : public SimpleNumericAggregate<TData, TData, TData> {
@@ -96,15 +106,14 @@ class FirstLastAggregateBase
         2,
         "intermediate results must have 2 children");
 
-    auto ignoreNullVector = rowVector->childAt(1)->asFlatVector<bool>();
     rowVector->resize(numGroups);
-    ignoreNullVector->resize(numGroups);
+    rowVector->clearNulls(0, numGroups);
+    auto valueSet = rowVector->childAt(1)->asFlatVector<bool>();
+    valueSet->resize(numGroups);
 
     extractValues(groups, numGroups, &(rowVector->childAt(0)));
     for (auto i = 0; i < numGroups; i++) {
-      if (Aggregate::isNull(groups[i])) {
-        rowVector->setNull(i, true);
-      }
+      valueSet->set(i, Aggregate::value<TAccumulator>(groups[i])->has_value());
     }
   }
 
@@ -125,6 +134,12 @@ class FirstLastAggregateBase
     this->decodedValue_.decode(
         *rowVector->childAt(0),
         *getBaseRows(this->decodedIntermediates_, rows, baseRowsHolder));
+    this->decodedValueSet_.decode(*rowVector->childAt(1));
+  }
+
+  bool hasIntermediateValue(vector_size_t index) const {
+    VELOX_CHECK(!decodedValueSet_.isNullAt(index), "valueSet must not be NULL");
+    return decodedValueSet_.valueAt<bool>(index);
   }
 
   void initializeNewGroupsInternal(
@@ -142,8 +157,8 @@ class FirstLastAggregateBase
       for (auto group : groups) {
         if (BaseAggregate::isInitialized(group)) {
           auto accumulator = Aggregate::value<TAccumulator>(group);
-          // If ignoreNull is true and groups are all null, accumulator will not
-          // set.
+          // The accumulator is empty when nothing was selected: no rows, only
+          // empty partials, or only nulls with ignoreNull.
           if (accumulator->has_value()) {
             accumulator->value().destroy(Aggregate::allocator_);
           }
@@ -154,6 +169,7 @@ class FirstLastAggregateBase
 
   DecodedVector decodedValue_;
   DecodedVector decodedIntermediates_;
+  DecodedVector decodedValueSet_;
 };
 
 template <>
@@ -188,13 +204,13 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        updateValue(
-            this->decodedIntermediates_.index(i),
-            groups[i],
-            this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         updateNull(groups[i]);
+        return;
+      }
+      const auto index = this->decodedIntermediates_.index(i);
+      if (this->hasIntermediateValue(index)) {
+        updateValue(index, groups[i], this->decodedValue_);
       }
     });
   }
@@ -219,12 +235,12 @@ class FirstAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.testSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        return updateValue(
-            this->decodedIntermediates_.index(i), group, this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         return updateNull(group);
       }
+      const auto index = this->decodedIntermediates_.index(i);
+      return !this->hasIntermediateValue(index) ||
+          updateValue(index, group, this->decodedValue_);
     });
   }
 
@@ -332,13 +348,13 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        updateValue(
-            this->decodedIntermediates_.index(i),
-            groups[i],
-            this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         updateNull(groups[i]);
+        return;
+      }
+      const auto index = this->decodedIntermediates_.index(i);
+      if (this->hasIntermediateValue(index)) {
+        updateValue(index, groups[i], this->decodedValue_);
       }
     });
   }
@@ -362,11 +378,13 @@ class LastAggregate : public FirstLastAggregateBase<numeric, TData> {
     this->decodeIntermediateRows(rows, args);
 
     rows.applyToSelected([&](vector_size_t i) {
-      if (!this->decodedIntermediates_.isNullAt(i)) {
-        updateValue(
-            this->decodedIntermediates_.index(i), group, this->decodedValue_);
-      } else {
+      if (this->decodedIntermediates_.isNullAt(i)) {
         updateNull(group);
+        return;
+      }
+      const auto index = this->decodedIntermediates_.index(i);
+      if (this->hasIntermediateValue(index)) {
+        updateValue(index, group, this->decodedValue_);
       }
     });
   }
@@ -445,7 +463,7 @@ std::vector<AggregateRegistrationResult> registerFirstLast(
       AggregateFunctionSignatureBuilder()
           .typeVariable("T")
           .argumentType("T")
-          // Second column is a placeholder.
+          // The valueSet flag distinguishes an empty partial from a NULL value.
           .intermediateType("row(T, boolean)")
           .returnType("T")
           .build()};
