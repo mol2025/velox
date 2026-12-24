@@ -249,10 +249,37 @@ endif()
 
 if(VELOX_ENABLE_TORCHWAVE)
   set(VELOX_ENABLE_WAVE ON)
-  if(DEFINED ENV{TORCH_DIR})
-    list(APPEND CMAKE_PREFIX_PATH "$ENV{TORCH_DIR}")
+  # TORCH_DIR is a hint for Torch only. On CMAKE_PREFIX_PATH it would also
+  # resolve other packages, e.g. protobuf, to the copies libtorch bundles,
+  # whose headers (fmt among them) would then shadow Velox's.
+  # Torch's CMake adds code for the GPUs in TORCH_CUDA_ARCH_LIST to every CUDA
+  # compile, by default down to sm_50, below the 7.0 Wave needs. Use the
+  # architectures Velox builds for instead, e.g. 70 -> 7.0, plus PTX of the
+  # last one so that newer GPUs can run the code. Symbolic values such as
+  # native or all have no Torch equivalent, so Torch keeps its default then.
+  set(velox_numeric_cuda_architectures FALSE)
+  if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(velox_numeric_cuda_architectures TRUE)
+    foreach(arch ${CMAKE_CUDA_ARCHITECTURES})
+      if(NOT arch MATCHES "^[0-9]+[0-9](-real|-virtual)?$")
+        set(velox_numeric_cuda_architectures FALSE)
+      endif()
+    endforeach()
   endif()
-  find_package(Torch REQUIRED)
+  if(
+    NOT DEFINED TORCH_CUDA_ARCH_LIST
+    AND NOT DEFINED ENV{TORCH_CUDA_ARCH_LIST}
+    AND velox_numeric_cuda_architectures
+  )
+    set(TORCH_CUDA_ARCH_LIST "")
+    foreach(arch ${CMAKE_CUDA_ARCHITECTURES})
+      string(REGEX REPLACE "^([0-9]+)([0-9])(-real|-virtual)?$" "\\1.\\2" arch "${arch}")
+      list(APPEND TORCH_CUDA_ARCH_LIST "${arch}")
+    endforeach()
+    list(POP_BACK TORCH_CUDA_ARCH_LIST last)
+    list(APPEND TORCH_CUDA_ARCH_LIST "${last}+PTX")
+  endif()
+  find_package(Torch REQUIRED HINTS "$ENV{TORCH_DIR}")
   message(STATUS "Found Torch: ${TORCH_INSTALL_PREFIX}")
 endif()
 
@@ -915,6 +942,17 @@ if(NOT VELOX_DISABLE_GOOGLETEST)
   velox_set_source(GTest)
   velox_resolve_dependency(GTest)
   set(VELOX_GTEST_INCUDE_DIR "${gtest_SOURCE_DIR}/include" PARENT_SCOPE)
+  if(DEFINED googletest_SOURCE_DIR)
+    # Prefer the pinned googletest headers over any system ones. System
+    # header/library pairs have shipped mismatched (and macOS ships no
+    # gmock headers at all), breaking tests that use gmock matchers.
+    include_directories(
+      BEFORE
+      SYSTEM
+      "${googletest_SOURCE_DIR}/googlemock/include"
+      "${googletest_SOURCE_DIR}/googletest/include"
+    )
+  endif()
 endif()
 
 velox_set_source(xsimd)
