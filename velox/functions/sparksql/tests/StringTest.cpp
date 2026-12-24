@@ -91,6 +91,26 @@ TEST_F(StringTest, ascii) {
   EXPECT_EQ(ascii("@£Ɇ123"), 64);
   EXPECT_EQ(ascii(std::nullopt), std::nullopt);
 
+  // Well-formed characters at each limit that the decoder checks: the highest
+  // one-byte code point, the lowest and highest code point of each longer
+  // length, and the code points next to the surrogates. Each character fills
+  // the whole string.
+  for (const auto& [input, expected] :
+       std::vector<std::pair<std::string, int32_t>>{
+           {"\x7F", 0x7F},
+           {"\xC2\x80", 0x80},
+           {"\xDF\xBF", 0x7FF},
+           {"\xE0\xA0\x80", 0x800},
+           {"\xED\x9F\xBF", 0xD7FF},
+           {"\xEE\x80\x80", 0xE000},
+           {"\xEF\xBF\xBF", 0xFFFF},
+           {"\xF0\x90\x80\x80", 0x10000},
+           {"\xF4\x8F\xBF\xBF", 0x10FFFF},
+       }) {
+    SCOPED_TRACE(::testing::PrintToString(input));
+    EXPECT_EQ(ascii(input), expected);
+  }
+
   // Malformed UTF-8 at the start gives the code point of U+FFFD.
   constexpr int32_t kReplacementCodePoint{0xFFFD};
   for (const auto& input : std::vector<std::string>{
