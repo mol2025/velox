@@ -53,39 +53,35 @@ class MinMaxByAggregateTest : public AggregationTestBase {
         makeFlatVector<T>({nan, inf, nan}),
         makeFlatVector<int32_t>({0, 0, 0}),
     });
+    const std::vector<std::string> aggregates{
+        "spark_max_by(c0, c1)",
+        "spark_min_by(c0, c1)",
+        "spark_max_by(c0, c2)",
+        "spark_min_by(c0, c2)",
+        "spark_max_by(c0, c3)",
+        "spark_min_by(c0, c3)",
+        "spark_max_by(c0, c4)",
+        "spark_min_by(c0, c4)",
+        "spark_max_by(c0, c5)",
+        "spark_min_by(c0, c5)",
+        "spark_max_by(c0, c6)",
+        "spark_min_by(c0, c6)",
+    };
 
     AggregationTester(*this)
         .inputs(data)
-        .aggregates({
-            "spark_max_by(c0, c1)",
-            "spark_min_by(c0, c1)",
-            "spark_max_by(c0, c2)",
-            "spark_min_by(c0, c2)",
-            "spark_max_by(c0, c3)",
-            "spark_min_by(c0, c3)",
-            "spark_max_by(c0, c4)",
-            "spark_min_by(c0, c4)",
-            "spark_max_by(c0, c5)",
-            "spark_min_by(c0, c5)",
-            "spark_max_by(c0, c6)",
-            "spark_min_by(c0, c6)",
-        })
+        .aggregates(aggregates)
         .assertResults(makeResult({1, 0, 0, 2, 2, 2, 2, 2, 2, 0, 2, 1}));
 
-    // With one row in each batch, the final step merges intermediate results.
-    // The batches can arrive in any order, so these aggregates have no ties.
+    // With one row in each batch, the plan that abandons partial aggregation
+    // gives the final step one intermediate result for each row to merge.
+    // AggregationTester keeps the batch order for order-sensitive functions
+    // such as these, so the later row wins a tie here too.
     AggregationTester(*this)
         .inputs(split(data, 3))
         .groupBy({"c7"})
-        .aggregates({
-            "spark_max_by(c0, c1)",
-            "spark_min_by(c0, c1)",
-            "spark_max_by(c0, c2)",
-            "spark_min_by(c0, c2)",
-            "spark_min_by(c0, c5)",
-            "spark_min_by(c0, c6)",
-        })
-        .assertResults(makeResult({0, 1, 0, 0, 2, 0, 1}));
+        .aggregates(aggregates)
+        .assertResults(makeResult({0, 1, 0, 0, 2, 2, 2, 2, 2, 2, 0, 2, 1}));
 
     // A final aggregation merges these intermediate results in order, so the
     // later result wins a tie.
